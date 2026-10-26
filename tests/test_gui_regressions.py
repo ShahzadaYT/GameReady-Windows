@@ -195,7 +195,9 @@ def test_a_failed_sync_shows_an_error_and_keeps_cached_data(app, dialogs):
 def test_the_update_worker_passes_the_cancel_event_to_sync(app, monkeypatch):
     """Regression: Cancel set an event that sync() never looked at."""
     import travelready.gui_app as gui_app
+    from travelready.preferences import set_rogallylife_sync
 
+    set_rogallylife_sync(True, note="test")
     captured = {}
 
     def fake_sync(client, cache, **kwargs):
@@ -766,7 +768,9 @@ def test_sync_stages_reach_the_status_line_not_only_the_log(app):
 
 def test_the_update_worker_asks_for_per_item_progress(app, monkeypatch):
     import travelready.gui_app as gui_app
+    from travelready.preferences import set_rogallylife_sync
 
+    set_rogallylife_sync(True, note="test")
     captured = {}
 
     def fake_sync(client, cache, **kwargs):
@@ -780,6 +784,38 @@ def test_the_update_worker_asks_for_per_item_progress(app, monkeypatch):
         app.worker.join(timeout=5)
     assert captured.get("on_item") is not None, "the bar needs item counts"
     assert captured.get("progress") is not None, "stages need reporting"
+
+
+def test_update_does_nothing_while_sync_is_off(app, monkeypatch, dialogs):
+    """M1: no download, and the button says why, until permission is recorded."""
+    import travelready.gui_app as gui_app
+
+    called = []
+    monkeypatch.setattr(gui_app.ral_sync, "sync",
+                        lambda *a, **k: called.append(True))
+    app._on_update_source()
+    if app.worker:
+        app.worker.join(timeout=5)
+    assert not called, "sync must not run without recorded permission"
+    assert dialogs["info"], "the user is told why nothing happened"
+    title, message = dialogs["info"][-1]
+    assert "sync is off" in title
+    assert "permission" in message
+
+
+def test_the_settings_panel_shows_the_device(app):
+    """M1: the device recommendations are judged against is always visible."""
+    assert "ROG Ally X" in app.device_label.cget("text")
+
+
+def test_a_saved_device_choice_rebuilds_the_resolver(app, monkeypatch):
+    """Choosing a device re-judges plans against it straight away."""
+    monkeypatch.delenv("TRAVELREADY_DEVICE")
+    app._set_device("rog_ally_z1")
+    assert app.device.device_class == "rog_ally_z1"
+    assert app.resolver.target_device == "rog_ally_z1"
+    assert "ROG Ally (Ryzen Z1)" in app.device_label.cget("text")
+    assert "chosen in Settings" in app.device_label.cget("text")
 
 
 # -- one background framework, not several ----------------------------------

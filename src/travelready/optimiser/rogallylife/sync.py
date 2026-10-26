@@ -35,7 +35,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .budget import DEFAULT_BUDGET_SECONDS, Budget, Cancelled, StopEvent
 from .cache import ProfileCache, entry_key
-from .client import FetchError, RogAllyLifeClient
+from .client import FetchError, RogAllyLifeClient, SourceNotPermitted, sync_permitted
 from .model import SourceGame, device_family_from_url
 from .parser import PARSER_VERSION, parse_post
 
@@ -72,6 +72,8 @@ class SyncReport:
     blocked: bool = False
     cancelled: bool = False
     timed_out: bool = False
+    #: The user has not recorded permission to sync, so nothing was requested.
+    not_permitted: bool = False
     not_modified: int = 0
     skipped: int = 0
     duration: float = 0.0
@@ -81,12 +83,13 @@ class SyncReport:
 
     @property
     def ok(self) -> bool:
-        return not self.blocked and not self.errors and not self.cancelled
+        return (not self.blocked and not self.errors and not self.cancelled
+                and not self.not_permitted)
 
     @property
     def complete(self) -> bool:
         """Was every discovered post considered?"""
-        return not (self.blocked or self.cancelled or self.timed_out)
+        return not (self.blocked or self.cancelled or self.timed_out or self.not_permitted)
 
     @property
     def changed(self) -> int:
@@ -94,6 +97,12 @@ class SyncReport:
 
     def describe(self) -> str:
         lines = ["ROG Ally Life update", ""]
+        if self.not_permitted:
+            from .client import NOT_PERMITTED_MESSAGE
+
+            lines += ["Nothing was downloaded.", "", NOT_PERMITTED_MESSAGE, "",
+                      "Recommendations already in the cache remain usable."]
+            return "\n".join(lines)
         if self.route:
             lines.append(f"Route:             {self.route}")
         lines += [
@@ -235,6 +244,17 @@ def sync(client: RogAllyLifeClient, cache: ProfileCache,
     there".
     """
     report = SyncReport()
+
+    # No permission, no request: refuse before anything touches the network or
+    # the cache. Only a client that would reach the real site is gated.
+    allowed = getattr(client, "permitted", None)
+    if getattr(client, "live", False) and not (allowed() if callable(allowed)
+                                                else sync_permitted()):
+        report.not_permitted = True
+        if progress:
+            progress("ROG Ally Life sync is off; nothing was downloaded.")
+        return report
+
     budget = Budget(seconds=budget_seconds, stop_event=stop_event, clock=clock)
 
     def note(message: str) -> None:
@@ -253,6 +273,9 @@ def sync(client: RogAllyLifeClient, cache: ProfileCache,
     except Cancelled:
         report.cancelled, report.timed_out = budget.cancelled, budget.expired
         note("Stopped during discovery; the cache is unchanged.")
+        return finish()
+    except SourceNotPermitted:
+        report.not_permitted = True
         return finish()
     except FetchError as exc:
         report.blocked = bool(exc.blocked)

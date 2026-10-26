@@ -6,6 +6,8 @@ src/travelready/
   textnorm.py               shared text/path primitives and the atomic write
   apppaths.py               where TravelReady keeps its own data
   environment.py            what this machine can actually check
+  device.py                 which device this is: read-only probe + classification
+  preferences.py            device choice and the ROG Ally Life sync decision
   library.py                GameEntry, versioned persistence, migration, merging
   classification.py         GAME / APPLICATION / LAUNCHER / UTILITY / SYSTEM
   identity.py               GameIdentity owning Installations
@@ -21,8 +23,34 @@ src/travelready/
   cli.py                    full command-line interface
   gui_app.py                tkinter interface, sized for a 7" touchscreen
   optimiser/                the settings engine (read-only except transaction)
+    evidence.py             does a profile's evidence cover this device?
     rogallylife/            the recommendation source adapter
 ```
+
+## Device identity and evidence
+
+A recommendation is evidence about specific hardware, so decisions are made
+for the device TravelReady is running on, never for a fixed model.
+
+* `device.py` reads the model code, CPU, GPU, memory, display mode and power
+  source through documented, read-only interfaces (one PowerShell CIM query,
+  the display adapter's registry entry, `GetSystemPowerStatus`). The model
+  code names the product; the CPU decides between the two chips sold under one
+  code (RC71L: Z1 or Z1 Extreme; RC73: Z2 A or Z2 Extreme). A CPU name alone
+  never identifies a device.
+* `resolve_device()` is the one place the device class is decided:
+  `TRAVELREADY_DEVICE`, then the user's saved choice, then detection, then
+  `unknown`. Library functions that take `target_device=None` use it, so there
+  is no silent default model.
+* `optimiser/evidence.py` matches a profile's `evidenced_on` devices to the
+  target in four tiers. Only `same_device` can be SAFE; a same-APU sibling is
+  CAUTION (shown, never applied); anything further is MANUAL.
+* A synced post records the devices the *source* says it tested on
+  (`FAMILY_EVIDENCE`), separately from the devices it is a reference for
+  (`FAMILY_MEMBERS`).
+
+The ROG Ally Life client refuses every live request until the user records
+permission in `preferences.py`; see `docs/ROGALLYLIFE.md`.
 
 ## Seven rules shape the layout
 

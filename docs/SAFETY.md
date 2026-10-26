@@ -60,6 +60,24 @@ TDP, power mode, fan profile, VRAM allocation, Armoury Crate, AMD Adrenalin and
 Windows power plans are classified MANUAL. TravelReady shows them so you can
 apply them yourself; it does not change them.
 
+### Only evidence for this exact device is applicable
+
+A recommendation's device check compares the devices its evidence covers with
+the device TravelReady is running on (detected, or chosen by the user). Only an
+exact match can be SAFE. A sibling with the same APU (Z1 Extreme Ally and Ally
+X) is CAUTION, shown and never applied; a different chip or an unrecognised
+device is MANUAL. There is no fixed default device: code that is not told which
+device to plan for uses the detected one, and an unrecognised device never
+receives a SAFE change. The check runs again inside the transaction immediately
+before writing.
+
+### No requests to ROG Ally Life without recorded permission
+
+The source client refuses every live request, including `robots.txt` and the
+reachability probe, until the user records permission
+(`travelready settings permission --allow`). Device detection reads hardware
+information only, through documented interfaces, and writes nothing.
+
 ### Process safety
 
 `processes.py` refuses to terminate any PID in `PROTECTED_PROCESSES` — anti-cheat,

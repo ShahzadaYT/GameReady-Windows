@@ -35,13 +35,26 @@ DEVICE_ROG_XBOX_ALLY_FAMILY = "rog_xbox_ally_family"   # ROG Xbox Ally / X / X20
 
 DEVICE_FAMILIES = (DEVICE_ROG_ALLY_FAMILY, DEVICE_ROG_XBOX_ALLY_FAMILY)
 
-#: Which TravelReady target devices each family's advice covers. The site states
-#: that editorial settings are tested on the original ROG Ally (Z1 Extreme) and
-#: the ROG Ally X, so one post legitimately covers both.
-FAMILY_COVERS = {
+#: The devices a family's posts are *evidence* for: the hardware the site says
+#: it tested on. Its ROG Ally posts state testing on the Z1 Extreme Ally and the
+#: Ally X; its Xbox posts are written for the ROG Xbox Ally X. Nothing here
+#: reaches the Ryzen Z1 Ally or the Ryzen Z2 A Xbox Ally, which have different
+#: chips and were not named.
+FAMILY_EVIDENCE = {
     DEVICE_ROG_ALLY_FAMILY: ("rog_ally", "rog_ally_x"),
+    DEVICE_ROG_XBOX_ALLY_FAMILY: ("rog_xbox_ally_x",),
+}
+
+#: The devices for which a family's posts are the nearest *reference*: the
+#: same product line. A device here but not in ``FAMILY_EVIDENCE`` sees the
+#: post for reference only; it is never matched as tested hardware.
+FAMILY_MEMBERS = {
+    DEVICE_ROG_ALLY_FAMILY: ("rog_ally", "rog_ally_x", "rog_ally_z1"),
     DEVICE_ROG_XBOX_ALLY_FAMILY: ("rog_xbox_ally", "rog_xbox_ally_x"),
 }
+
+#: Kept for callers that ask which devices a family's posts are written for.
+FAMILY_COVERS = FAMILY_MEMBERS
 
 #: URL slug suffixes seen in real post URLs, longest first so the most specific
 #: match wins. Truncated slugs ("-xbox-all") occur and must be recognised.
@@ -311,8 +324,17 @@ class SourceGame:
         return rating_meaning(self.performance_rating)
 
     def covers_device(self, device: str) -> bool:
-        """Is this post's advice written for ``device``?"""
-        return device in FAMILY_COVERS.get(self.device_family, ())
+        """Is this post the nearest reference for ``device``'s product line?
+
+        A reference is not evidence: see :attr:`evidenced_on` for the devices
+        the post says it was tested on.
+        """
+        return device in FAMILY_MEMBERS.get(self.device_family, ())
+
+    @property
+    def evidenced_on(self) -> tuple:
+        """The device classes this post's settings were tested on."""
+        return FAMILY_EVIDENCE.get(self.device_family, ())
 
     def profile_labels(self) -> List[str]:
         return [p.label for p in self.profiles]
