@@ -160,7 +160,7 @@ def render_plan(plan: ChangePlan) -> str:
         return "\n".join(lines)
 
     lines.append(f"{plan.profile.source} profile:")
-    lines.append("FOUND ✓")
+    lines.append("FOUND [OK]")
     lines.append("")
     lines.append(f"Source:             {plan.profile.source}")
     lines.append(f"URL:                {plan.profile.source_url}")
@@ -219,16 +219,16 @@ def render_plan(plan: ChangePlan) -> str:
             lines.append(f"{marker} None")
         for change in rows:
             lines.append(f"{marker} {change.key:<18} "
-                         f"{change.current.display()} → {change.recommended}")
+                         f"{change.current.display()} -> {change.recommended}")
             if change.safety != SAFE:
                 lines.append(f"{'':<3}{change.reason}")
         lines.append("")
 
-    section("SAFE CHANGES", plan.safe, "✓")
-    section("NEEDS REVIEW", plan.caution, "△")
-    section("MANUAL", plan.manual, "○")
-    section("RESEARCH REQUIRED", plan.research, "?")
-    section("PROTECTED", plan.blocked, "\U0001f512")
+    section("SAFE CHANGES", plan.safe, "[OK]")
+    section("NEEDS REVIEW", plan.caution, "[WARN]")
+    section("MANUAL", plan.manual, "[MANUAL]")
+    section("RESEARCH REQUIRED", plan.research, "[?]")
+    section("PROTECTED", plan.blocked, "[LOCKED]")
 
     if plan.already_correct:
         lines.append(f"Already matching the profile: "

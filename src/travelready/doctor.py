@@ -30,7 +30,7 @@ WARN = "WARN"
 PROBLEM = "PROBLEM"
 INFO = "INFO"
 
-_MARKS = {OK: "✓", WARN: "⚠", PROBLEM: "✗", INFO: "·"}
+_MARKS = {OK: "[OK] ", WARN: "[WARN]", PROBLEM: "[FAIL]", INFO: "[INFO]"}
 
 
 @dataclass
@@ -47,7 +47,7 @@ class Finding:
 
     @property
     def mark(self) -> str:
-        return _MARKS.get(self.status, "?")
+        return _MARKS.get(self.status, "[?]  ")
 
     @property
     def repairable(self) -> bool:
@@ -90,7 +90,7 @@ class DoctorReport:
         return not self.problems
 
     def describe(self) -> str:
-        lines = [f"TravelReady doctor — version {__version__}", "=" * 58]
+        lines = [f"TravelReady doctor - version {__version__}", "=" * 58]
         for section, findings in self.by_section().items():
             lines += ["", section]
             lines += [f.line() for f in findings]
@@ -102,12 +102,12 @@ class DoctorReport:
             lines.append("What to do:")
             for finding in self.problems + self.warnings:
                 if finding.fix_hint:
-                    lines.append(f"  • {finding.name}: {finding.fix_hint}")
+                    lines.append(f"  * {finding.name}: {finding.fix_hint}")
         elif self.warnings:
             lines.append(f"No problems. {len(self.warnings)} warning(s).")
             for finding in self.warnings:
                 if finding.fix_hint:
-                    lines.append(f"  • {finding.name}: {finding.fix_hint}")
+                    lines.append(f"  * {finding.name}: {finding.fix_hint}")
         else:
             lines.append("Everything checks out.")
         if self.repairable:
@@ -208,13 +208,13 @@ def _check_library(report: DoctorReport, library_path: Optional[Path]) -> None:
     if non_games:
         names = ", ".join(e.name for e in non_games[:3])
         report.add(section, "Non-games in the library", INFO,
-                   f"{len(non_games)} ({names}…) — excluded from every count",
+                   f"{len(non_games)} ({names}...) - excluded from every count",
                    fix_hint="See 'travelready scan --explain' for the reasons.")
     flagged = [(e, classify_entry(e)) for e in games]
     flagged = [(e, c) for e, c in flagged if c.warning]
     if flagged:
         report.add(section, "Games with a bad executable", WARN,
-                   f"{len(flagged)} ({flagged[0][0].name}…)",
+                   f"{len(flagged)} ({flagged[0][0].name}...)",
                    fix_hint="Re-scan so discovery can find the real executable.")
 
     identities = build_identities(games)
@@ -339,7 +339,7 @@ def _check_run_state(report: DoctorReport) -> None:
         return
     if run.resumable:
         report.add(section, "Saved run", INFO,
-                   f"{run.completed}/{run.total} done — "
+                   f"{run.completed}/{run.total} done - "
                    f"resume with 'travelready prepare --resume'")
     else:
         report.add(section, "Saved run", OK,

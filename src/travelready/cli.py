@@ -1,4 +1,4 @@
-"""cli.py — command-line interface to TravelReady.
+"""cli.py - command-line interface to TravelReady.
 
 Every capability the GUI offers is available here, which keeps the engine
 testable and makes the tool usable over a remote session on the handheld.
@@ -92,7 +92,7 @@ def cmd_scan(args) -> int:
         print(classification.classification_report(entries))
         return 0
     folders = load_scan_folders(data_file(SCAN_FOLDERS_FILE))
-    print("Scanning for installed games…", file=sys.stderr)
+    print("Scanning for installed games...", file=sys.stderr)
     found = discovery.auto_scan(sources=args.sources or None,
                                 progress=_progress if args.verbose else None,
                                 custom_folders=folders)
@@ -138,7 +138,7 @@ def cmd_status(args) -> int:
         for entry in blind[:20]:
             print(f"  - {entry.name} ({entry.launcher})")
     print("\nTRAVEL READY" if readiness.is_travel_ready(entries, args.stale_days)
-          else "\nNOT READY — some games still need attention.")
+          else "\nNOT READY - some games still need attention.")
     return 0
 
 
@@ -208,11 +208,11 @@ def cmd_doctor(args) -> int:
         if repairs:
             print("Repaired:")
             for line in repairs:
-                print(f"  \u2713 {line}")
+                print(f"  [OK] {line}")
         else:
             print("Nothing to repair.")
         print("\nAnything involving credentials, DRM, anti-cheat or account "
-              "state is never repaired automatically \u2014 follow the "
+              "state is never repaired automatically - follow the "
               "instructions above instead.")
     return 0 if report.healthy else 1
 
@@ -465,7 +465,7 @@ def cmd_settings_coverage(args) -> int:
         report = ral_coverage.build_report(entries, _resolver(args),
                                            mode=getattr(args, "mode", None))
     else:
-        print("The ROG Ally Life cache is empty — matching against the observed "
+        print("The ROG Ally Life cache is empty - matching against the observed "
               "post-title list instead.\nRun 'travelready settings update' to fetch "
               "the real recommendations.\n", file=sys.stderr)
         report = ral_coverage.title_only_report(entries)
@@ -656,7 +656,7 @@ def cmd_profile_list(args) -> int:
         print("Add one with: travelready profile-template \"<Game>\" > game.json")
         return 0
     for profile in store.profiles:
-        print(f"{profile.game_name} [{profile.device}] — {profile.attribution}")
+        print(f"{profile.game_name} [{profile.device}] - {profile.attribution}")
     return 0
 
 

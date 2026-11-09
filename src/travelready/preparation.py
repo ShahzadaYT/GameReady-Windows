@@ -55,8 +55,8 @@ WARN = "WARN"
 UNKNOWN = "UNKNOWN"
 NOT_APPLICABLE = "NOT_APPLICABLE"
 
-OUTCOME_MARKS = {PASS: "✓", FAIL: "✗", WARN: "⚠",
-                 UNKNOWN: "?", NOT_APPLICABLE: "-"}
+OUTCOME_MARKS = {PASS: "[OK]", FAIL: "[FAIL]", WARN: "[WARN]",
+                 UNKNOWN: "[?]", NOT_APPLICABLE: "[-]"}
 
 # --------------------------------------------------------------------------
 # preparation states
@@ -130,7 +130,7 @@ class Check:
     def line(self) -> str:
         text = f"{self.mark} {self.label}"
         if self.reason:
-            text += f" — {self.reason}"
+            text += f" - {self.reason}"
         return text
 
 
