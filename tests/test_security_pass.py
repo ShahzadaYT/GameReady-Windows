@@ -83,7 +83,7 @@ def test_no_module_invokes_a_shell():
     import pathlib
 
     for path in pathlib.Path("src").rglob("*.py"):
-        tree = ast.parse(path.read_text())
+        tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.keyword) and node.arg == "shell":
                 assert not (isinstance(node.value, ast.Constant)
@@ -216,7 +216,7 @@ def test_nothing_requests_elevation():
     import pathlib
 
     for path in pathlib.Path("src").rglob("*.py"):
-        source = path.read_text().lower()
+        source = path.read_text(encoding="utf-8").lower()
         for token in ("shellexecute(none, 'runas'", "runas", "createprocessasuser",
                       "adjusttokenprivileges"):
             assert token not in source, f"{path} attempts privilege escalation"
