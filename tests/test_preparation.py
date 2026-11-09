@@ -271,3 +271,21 @@ def test_summaries_add_up():
     assert sum(counts[v] for v in prep.READINESS_ORDER) == counts["total"]
     per_launcher = prep.summarise_by_launcher(reports)
     assert sum(r["total"] for r in per_launcher.values()) == len(reports)
+
+
+def test_ubisoft_adapter_detect_installed(monkeypatch):
+    adapter = adapter_for("ubisoft")
+    assert hasattr(adapter, "_detect_installed")
+    monkeypatch.setattr(adapter, "_detect_installed", lambda: True)
+    from travelready import environment
+    monkeypatch.setattr(environment, "current", lambda **kw: type("Env", (), {"windows": True})())
+    assert adapter.launcher_installed() is True
+
+
+def test_battlenet_adapter_detect_installed(monkeypatch):
+    adapter = adapter_for("battlenet")
+    assert hasattr(adapter, "_detect_installed")
+    monkeypatch.setattr(adapter, "_detect_installed", lambda: True)
+    from travelready import environment
+    monkeypatch.setattr(environment, "current", lambda **kw: type("Env", (), {"windows": True})())
+    assert adapter.launcher_installed() is True

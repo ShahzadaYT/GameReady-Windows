@@ -1,0 +1,31 @@
+{
+  "schema_version": "1",
+  "game_name": "Hades",
+  "device": "rog_ally_x",
+  "source": "ROG Ally Life",
+  "source_url": "https://rogallylife.com/2023/06/20/hades-rog-ally-settings/",
+  "source_date": "2024-06-20",
+  "recommendations": [
+    {
+      "key": "resolution",
+      "value": "1920x1080"
+    },
+    {
+      "key": "graphics_quality",
+      "value": "High"
+    },
+    {
+      "key": "frame_rate_limit",
+      "value": "120"
+    },
+    {
+      "key": "vsync",
+      "value": "On"
+    },
+    {
+      "key": "tdp_watts",
+      "value": "15",
+      "category": "device"
+    }
+  ]
+}

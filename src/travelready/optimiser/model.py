@@ -178,7 +178,7 @@ class GameProfile:
         parts = [self.source]
         if self.source_date:
             parts.append(self.source_date)
-        return f"{' — '.join(parts)} ({self.source_url})"
+        return f"{' - '.join(parts)} ({self.source_url})"
 
 
 @dataclass

@@ -309,6 +309,29 @@ class UbisoftAdapter(LauncherAdapter):
             get_installation=_partial("from the uninstall registry keys"),
         )
 
+    def _detect_installed(self) -> Optional[bool]:
+        from pathlib import Path
+        import os
+        p86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        if (Path(p86) / "Ubisoft" / "Ubisoft Game Launcher" / "UbisoftConnect.exe").is_file() or \
+           (Path(p86) / "Ubisoft" / "Ubisoft Game Launcher" / "upc.exe").is_file():
+            return True
+        try:
+            import winreg
+            for root, sub in [
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Ubisoft\Launcher"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Ubisoft\Launcher"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Uplay"),
+            ]:
+                try:
+                    with winreg.OpenKey(root, sub):
+                        return True
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+        return False
+
     def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
         return ("Open Ubisoft Connect online, then switch it to offline mode "
                 "before you travel.")
@@ -349,6 +372,29 @@ class BattleNetAdapter(LauncherAdapter):
             "most Battle.net titles require a live connection and cannot be "
             "prepared for offline play")
         return caps
+
+    def _detect_installed(self) -> Optional[bool]:
+        from pathlib import Path
+        import os
+        p86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        if (Path(p86) / "Battle.net" / "Battle.net.exe").is_file() or \
+           (Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Battle.net").is_dir():
+            return True
+        try:
+            import winreg
+            for root, sub in [
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Blizzard Entertainment\Battle.net"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Blizzard Entertainment\Battle.net"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Battle.net"),
+            ]:
+                try:
+                    with winreg.OpenKey(root, sub):
+                        return True
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+        return False
 
     def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
         return ("Most Battle.net games require an internet connection to play at "

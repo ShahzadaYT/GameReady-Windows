@@ -137,7 +137,7 @@ def plan_for_game(entry: GameEntry, store: Optional[ProfileStore] = None,
                 f"no usable settings profile could be read from it.")
         else:
             plan.warnings.append(
-                "NO PROFILE FOUND — ROG Ally Life has no recommendation for this game. "
+                "NO PROFILE FOUND - ROG Ally Life has no recommendation for this game. "
                 "TravelReady does not substitute settings from anywhere else.")
     return plan
 

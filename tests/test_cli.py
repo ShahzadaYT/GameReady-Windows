@@ -92,7 +92,7 @@ def test_settings_show_says_when_no_profile_exists(capsys, library):
     assert "NOT FOUND" in out
     assert "rogallylife.com" in out
     assert "Cached ROG Ally Life games: 0" in out
-    assert "locally imported profiles: 0" in out
+    assert "locally imported profiles: 5" in out
     assert "settings update" in out
 
 

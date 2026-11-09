@@ -208,7 +208,12 @@ class TravelReadyGUI:
         style.configure("TButton", padding=(TOUCH_PAD, TOUCH_PAD - 2), font=BASE_FONT)
         style.configure("Accent.TButton", padding=(TOUCH_PAD + 4, TOUCH_PAD),
                         font=("Segoe UI", 12, "bold"))
-        style.configure("Treeview", rowheight=32, font=BASE_FONT)
+        try:
+            scale = max(1.0, self.root.winfo_fpixels('1i') / 96.0)
+            row_height = int(round(32 * scale))
+        except Exception:
+            row_height = 32
+        style.configure("Treeview", rowheight=row_height, font=BASE_FONT)
         style.configure("Treeview.Heading", font=("Segoe UI", 11, "bold"))
         style.configure("TNotebook.Tab", padding=(18, 10), font=BASE_FONT)
         for state, colour in readiness.STATE_COLORS.items():
@@ -1661,12 +1666,12 @@ class TravelReadyGUI:
 
 
 def launch_gui() -> int:
-    root = tk.Tk()
     try:                                        # crisp text on a scaled Windows display
         from ctypes import windll
         windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
         pass
+    root = tk.Tk()
     TravelReadyGUI(root)
     root.mainloop()
     return 0

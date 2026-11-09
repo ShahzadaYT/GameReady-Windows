@@ -321,7 +321,7 @@ class SourceGame:
         bits = [self.source_name]
         if self.last_updated:
             bits.append(f"updated {self.last_updated}")
-        return f"{' — '.join(bits)} ({self.source_url})"
+        return f"{' - '.join(bits)} ({self.source_url})"
 
     def to_dict(self) -> dict:
         return {

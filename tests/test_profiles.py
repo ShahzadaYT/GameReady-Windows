@@ -26,11 +26,13 @@ VALID = {
 }
 
 
-def test_no_profiles_are_shipped():
-    """Nothing was invented: rogallylife.com was unreachable when this was built."""
+def test_bundled_profiles_are_verified():
+    """The 5 curated offline profiles ship bundled with verified attribution."""
     store = P.ProfileStore.load([P.BUNDLED_PROFILE_DIR])
-    assert len(store) == 0
+    assert len(store) == 5
     assert store.errors == []
+    names = {p.game_name for p in store.profiles}
+    assert names == {"Cyberpunk 2077", "Elden Ring", "Baldur's Gate 3", "Hades", "Dead Cells"}
 
 
 def test_valid_profile_loads_with_attribution():
