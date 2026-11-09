@@ -829,12 +829,29 @@ def resolve_shortcut(path: str) -> str:
     return (out or "").strip().splitlines()[0].strip() if (out or "").strip() else ""
 
 
-def discover_shortcuts(cancel_event=None, progress: Progress = None) -> List[GameEntry]:
-    roots = [
-        Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-        Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-        Path.home() / "Desktop",
-    ]
+_SKIP_SHORTCUT_DIRS = frozenset({
+    "administrative tools",
+    "windows administrative tools",
+    "system tools",
+    "windows system",
+    "windows powershell",
+    "windows accessories",
+    "accessibility",
+    "windows ease of access",
+    "startup",
+    "maintenance",
+})
+
+
+def discover_shortcuts(cancel_event=None, progress: Progress = None,
+                       roots: Optional[Sequence[Path]] = None) -> List[GameEntry]:
+    if roots is None:
+        roots = [
+            Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path.home() / "Desktop",
+        ]
+    windir = os.environ.get("WINDIR", r"C:\Windows").lower()
     entries: List[GameEntry] = []
     for root in roots:
         if not root.is_dir():
@@ -846,21 +863,33 @@ def discover_shortcuts(cancel_event=None, progress: Progress = None) -> List[Gam
         for link in links:
             if cancel_event is not None and cancel_event.is_set():
                 return entries
+            try:
+                rel_parts = [p.lower() for p in link.relative_to(root).parts[:-1]]
+                if any(part in _SKIP_SHORTCUT_DIRS for part in rel_parts):
+                    continue
+            except ValueError:
+                pass
             name = link.stem
             if is_blacklisted_name(name) or is_blacklisted_exe(name):
                 continue
             target = resolve_shortcut(str(link))
             if not target or is_launcher_infrastructure(target) or is_blacklisted_exe(target):
                 continue
+            if target.lower().startswith(windir):
+                continue
             install_dir = str(as_path(target).parent)
-            entries.append(GameEntry(
+            entry = GameEntry(
                 name=name, launcher=infer_launcher_from_path(target),
                 source="shortcut", exe_path=target,
                 install_dir=install_dir, working_dir=install_dir,
                 expected_process=os.path.basename(target.replace("\\", "/")),
                 launch_method="shortcut", launch_target=str(link),
                 notes="Start menu / desktop shortcut.", origin="auto",
-            ))
+            )
+            from .classification import classify_entry
+            if not classify_entry(entry).is_game:
+                continue
+            entries.append(entry)
             if progress:
                 progress(f"Shortcut: {name}")
     return entries

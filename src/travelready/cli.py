@@ -109,7 +109,15 @@ def cmd_scan(args) -> int:
 
 
 def cmd_list(args) -> int:
-    entries = _filtered(_load(args), args)
+    loaded = _load(args)
+    if not getattr(args, "all", False):
+        # Ensure CLI game listings exclude non-game shortcuts
+        loaded = [e for e in loaded
+                  if not ((e.launch_method == "shortcut" or getattr(e, "source", "") == "shortcut")
+                          and not classification.classify_entry(e).is_game)]
+        entries = _filtered(loaded, args)
+    else:
+        entries = _filtered(loaded, args)
     if args.json:
         print(json.dumps([e.to_dict() for e in entries], indent=2))
         return 0
@@ -708,6 +716,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("list", help="show the library")
     add_filters(p)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--all", action="store_true", help="include non-game entries in the listing")
     p.set_defaults(func=cmd_list)
 
     p = sub.add_parser("status", help="readiness dashboard")

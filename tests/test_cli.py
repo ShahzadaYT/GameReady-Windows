@@ -29,11 +29,21 @@ def run(capsys, *argv):
     return code, captured.out, captured.err
 
 
-def test_list_shows_the_whole_library(capsys, library):
-    code, out, _ = run(capsys, "--library", library, "-q", "list")
+def test_list_shows_the_whole_library_with_all(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "list", "--all")
     assert code == 0
     assert "Mafia: Definitive Edition" in out
     assert "All:162" in out
+
+
+def test_list_excludes_non_game_shortcuts_by_default(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "list")
+    assert code == 0
+    assert "Mafia: Definitive Edition" in out
+    assert "Bitwarden" not in out
+    assert "Microsoft Edge" not in out
+    assert "OneDrive" not in out
+    assert "All:159" in out
 
 
 def test_list_filters_by_launcher(capsys, library):
@@ -43,10 +53,16 @@ def test_list_filters_by_launcher(capsys, library):
 
 
 def test_list_json_is_machine_readable(capsys, library):
-    _, out, _ = run(capsys, "--library", library, "-q", "list", "--json")
+    _, out, _ = run(capsys, "--library", library, "-q", "list", "--json", "--all")
     rows = json.loads(out)
     assert len(rows) == 162
     assert {"id", "name", "launcher", "install_dir", "verification"} <= set(rows[0])
+
+
+def test_list_json_excludes_non_games_by_default(capsys, library):
+    _, out, _ = run(capsys, "--library", library, "-q", "list", "--json")
+    rows = json.loads(out)
+    assert len(rows) == 159
 
 
 def test_status_reports_unverifiable_games_honestly(capsys, library):
