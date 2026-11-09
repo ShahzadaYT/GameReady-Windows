@@ -200,12 +200,29 @@ def probe_network(host: str = "rogallylife.com", *, opener=None,
         return Capability("network", False, f"{host} unreachable: {exc}")
 
 
+def _query_system_model_registry() -> Optional[str]:
+    r"""Query HKLM\HARDWARE\DESCRIPTION\System\BIOS\SystemProductName via winreg."""
+    try:
+        import winreg
+        key_path = r"HARDWARE\DESCRIPTION\System\BIOS"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "SystemProductName")
+            if val and isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception:
+        pass
+    return None
+
+
 def _probe_rog_ally() -> Capability:
-    """Is this a ROG Ally? Read-only WMI lookup of the system model."""
+    """Is this a ROG Ally? Fast registry query with PowerShell CIM fallback."""
     if not IS_WINDOWS:
         return Capability("rog_ally", False, "not Windows")
-    model = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                  "(Get-CimInstance Win32_ComputerSystem).Model"]).strip()
+    model = _query_system_model_registry()
+    if not model:
+        # Fallback to PowerShell CIM
+        model = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                      "(Get-CimInstance Win32_ComputerSystem).Model"]).strip()
     if not model:
         return Capability("rog_ally", False, "could not read the system model")
     low = model.lower()
