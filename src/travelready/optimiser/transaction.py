@@ -161,7 +161,8 @@ def _write_backup_record(backup: Backup) -> None:
 _CONFIG_REWRITING_LAUNCHERS = {"ea", "ubisoft", "epic"}
 
 
-def check_preconditions(entry: GameEntry, table: Optional[ProcessTable] = None) -> List[str]:
+def check_preconditions(entry: GameEntry, table: Optional[ProcessTable] = None,
+                        file_path: Optional[str] = None) -> List[str]:
     """Reasons the game's settings must not be written right now.
 
     An empty list means it is safe to proceed. TravelReady never terminates a
@@ -184,6 +185,25 @@ def check_preconditions(entry: GameEntry, table: Optional[ProcessTable] = None) 
             problems.append(
                 f"The {entry.launcher} launcher is running ({running[0]}) and may "
                 f"rewrite this file when it closes. Close it first.")
+
+    if file_path:
+        resolved = os.path.abspath(file_path) if os.path.isabs(file_path) else file_path
+        if os.path.exists(resolved):
+            is_ro = not os.access(resolved, os.W_OK)
+            if not is_ro:
+                try:
+                    st = os.stat(resolved)
+                    if hasattr(st, "st_file_attributes"):
+                        import stat
+                        ro_attr = getattr(stat, "FILE_ATTRIBUTE_READONLY", 0x1)
+                        if st.st_file_attributes & ro_attr:
+                            is_ro = True
+                except OSError:
+                    pass
+            if is_ro:
+                problems.append(
+                    f"Configuration file '{file_path}' is read-only. "
+                    "Remove the read-only attribute before applying changes.")
     return problems
 
 
@@ -335,8 +355,8 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
         record_transaction(record, log_path)
         raise TransactionError(record.error)
 
-    # 1 & 2 — nothing that could fight us over the file may be running
-    problems = check_preconditions(entry, table)
+    # 1 & 2 — nothing that could fight us over the file may be running, and target must be writable
+    problems = check_preconditions(entry, table, file_path)
     if problems:
         record.error = " ".join(problems)
         record_transaction(record, log_path)
