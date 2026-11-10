@@ -159,5 +159,31 @@ def redact_paths(text: str) -> str:
     The path stays readable and still says where the file was:
     ``C:\\Users\\%USERNAME%\\AppData\\Local\\TravelReady``.
     """
-    out = _USER_HOME.sub(r"\1%USERNAME%", str(text or ""))
-    return _POSIX_HOME.sub(r"\1$USER", out)
+    s = str(text or "")
+    if not s:
+        return ""
+
+    accounts = set()
+    for match in _USER_HOME.finditer(s):
+        acc = match.group(2).strip()
+        if acc and acc != "%USERNAME%":
+            accounts.add(acc)
+    for match in _POSIX_HOME.finditer(s):
+        acc = match.group(2).strip()
+        if acc and acc != "$USER":
+            accounts.add(acc)
+
+    for env_var in ("USERNAME", "USER"):
+        cur = os.environ.get(env_var, "").strip()
+        if cur:
+            accounts.add(cur)
+
+    out = _USER_HOME.sub(r"\1%USERNAME%", s)
+    out = _POSIX_HOME.sub(r"\1$USER", out)
+
+    for acc in sorted(accounts, key=len, reverse=True):
+        if len(acc) >= 2:
+            pat = re.compile(rf"(?<=[\\/_\-\.\s'\"]){re.escape(acc)}(?=[\\/_\-\.:\r\n\s'\"]|$)", re.IGNORECASE)
+            out = pat.sub("%USERNAME%", out)
+
+    return out
