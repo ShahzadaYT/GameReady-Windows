@@ -214,4 +214,4 @@ pyinstaller travelready.spec  # -> dist/TravelReady.exe
 
 ---
 
-**Version** 0.4.0 · **Platform** Windows · **Target** ASUS ROG Ally X
+**Version** 0.5.0 · **Platform** Windows · **Target** ASUS ROG Ally X
