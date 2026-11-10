@@ -230,7 +230,9 @@ def test_settings_check_never_blocks_readiness():
     from datetime import datetime, timezone
 
     entry = _entry(last_result="PASS",
-                   last_ready=datetime.now(timezone.utc).isoformat())
+                   last_ready=datetime.now(timezone.utc).isoformat(),
+                   launch_method="uri",
+                   launch_target="steam://rungameid/1030840")
     report = prep.assess(_identity(entry), env=offline_environment())
     assert report.check("settings").outcome != prep.FAIL
     assert report.readiness != prep.ACTION_REQUIRED

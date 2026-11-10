@@ -332,9 +332,10 @@ def test_ctrl_a_does_not_hijack_typing_in_the_search_box(app):
                 entry = widget
                 break
     assert entry is not None
-    entry.focus_set()
+    entry.focus_force()
     app.root.update()
-    result = app._on_ctrl_a()
+    event = type("Event", (), {"widget": entry})()
+    result = app._on_ctrl_a(event)
     assert result is None, "the entry must keep Ctrl+A"
     assert app.state.selection_count == 0
 

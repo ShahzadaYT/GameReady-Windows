@@ -110,10 +110,12 @@ def test_ea_app_never_starting_is_distinct_from_game_never_starting():
 
 # -- other named failure states ---------------------------------------------
 
-def test_game_as_child_process_is_detected():
+def test_game_as_child_process_is_detected(tmp_path):
+    exe = tmp_path / "bf3.exe"
+    exe.write_bytes(b"MZ\x00\x00")
     table = FakeProcessTable([ProcInfo(900, "cmd.exe", r"C:\Windows\cmd.exe", 1)])
-    table.add_at(4, ProcInfo(4300, "bf3.exe", EA_DIR + r"\bf3.exe", 900))
-    entry = _entry(launch_method="exe", exe_path=EA_DIR + r"\bf3.exe")
+    table.add_at(4, ProcInfo(4300, "bf3.exe", str(exe), 900))
+    entry = _entry(launch_method="exe", exe_path=str(exe))
     result = _run(entry, table)
     assert result.status == lt.STATUS_PASS
     assert result.pid == 4300

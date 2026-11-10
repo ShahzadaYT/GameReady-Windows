@@ -408,7 +408,7 @@ class TravelReadyGUI:
 
     def _on_ctrl_a(self, event=None):
         """Select every visible game — unless the user is typing in a box."""
-        widget = self.root.focus_get()
+        widget = getattr(event, "widget", None) or self.root.focus_get()
         if isinstance(widget, (ttk.Entry, tk.Entry, tk.Text)):
             return None
         self._on_select_all()
