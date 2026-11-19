@@ -44,7 +44,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
@@ -143,6 +145,20 @@ OUTCOME_LAUNCHER_ONLY = "LAUNCHER_STARTED_GAME_DID_NOT"
 OUTCOME_NO_DETECTION_SIGNAL = "NO_DETECTION_SIGNAL_AVAILABLE"
 OUTCOME_WRONG_PROCESS_NAME = "EXPECTED_PROCESS_NOT_SEEN_BUT_INSTALL_DIR_ACTIVE"
 OUTCOME_LATE_START = "GAME_STARTED_AFTER_DETECTION_WINDOW"
+OUTCOME_CONCURRENT_SESSION = "CONCURRENT_SESSION"
+OUTCOME_INCOMPLETE_ENUM = "INCOMPLETE_PROCESS_TABLE"
+OUTCOME_AMBIGUOUS_OWNERSHIP = "AMBIGUOUS_OWNERSHIP"
+
+#: Default exit confirmation timeout after cleanup (seconds).
+EXIT_CONFIRM_TIMEOUT = 15.0
+
+_ACTIVE_SESSION_LOCK = threading.Lock()
+_ACTIVE_SESSION_ID: Optional[str] = None
+
+
+def active_session_id() -> Optional[str]:
+    """Return the active TravelReady-owned test session ID, or None."""
+    return _ACTIVE_SESSION_ID
 OUTCOME_IMMEDIATE_EXIT = "GAME_EXITED_IMMEDIATELY"
 OUTCOME_RESPAWNED = "GAME_RESPAWNED"
 OUTCOME_MANUAL = "MANUAL_VERIFICATION"
@@ -191,6 +207,9 @@ class TestResult:
     cleanup_performed: bool = False
     cleanup_ok: bool = True
     survivors: List[int] = field(default_factory=list)
+    session_id: str = ""
+    halt_queue: bool = False
+    halt_reason: str = ""
     notes: List[str] = field(default_factory=list)
     started_at: str = field(default_factory=_now_iso)
     finished_at: str = ""
@@ -554,11 +573,13 @@ def run_test(
     stop_event=None,
     on_progress: Optional[Callable[[str], None]] = None,
     on_pid: Optional[Callable[[int], None]] = None,
+    on_phase: Optional[Callable[[str], None]] = None,
     manual_confirm: Optional[Callable[[GameEntry], bool]] = None,
     cleanup: bool = False,
     smoke_duration: Optional[float] = None,
     launch_timeout: Optional[float] = None,
     validation_time: Optional[float] = None,
+    exit_timeout: float = EXIT_CONFIRM_TIMEOUT,
     table: Optional[ProcessTable] = None,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
@@ -566,9 +587,61 @@ def run_test(
 ) -> TestResult:
     """Launch a game, monitor its process, and return a :class:`TestResult`.
 
-    ``table``, ``clock``, ``sleep`` and ``starter`` are injected so the whole
-    state machine is unit-testable off Windows.
+    Enforces a single active TravelReady-owned test session at a time via
+    ``_ACTIVE_SESSION_LOCK``. ``table``, ``clock``, ``sleep`` and ``starter``
+    are injected so the whole state machine is unit-testable off Windows.
     """
+    global _ACTIVE_SESSION_ID
+    if not _ACTIVE_SESSION_LOCK.acquire(blocking=False):
+        return TestResult(
+            name=entry.name,
+            launcher=entry.launcher,
+            exe_path=entry.exe_path,
+            launch_method=effective_launch_method(entry),
+            launch_target=effective_launch_target(entry),
+            status=STATUS_FAIL,
+            outcome=OUTCOME_CONCURRENT_SESSION,
+            error_message="Another TravelReady game test session is already active.",
+            halt_queue=True,
+            halt_reason="Concurrent game test session blocked.",
+            finished_at=_now_iso(),
+        )
+
+    session_id = uuid.uuid4().hex[:12]
+    _ACTIVE_SESSION_ID = session_id
+    try:
+        return _run_test_locked(
+            entry=entry, session_id=session_id, mode=mode, stop_event=stop_event,
+            on_progress=on_progress, on_pid=on_pid, on_phase=on_phase,
+            manual_confirm=manual_confirm, cleanup=cleanup,
+            smoke_duration=smoke_duration, launch_timeout=launch_timeout,
+            validation_time=validation_time, exit_timeout=exit_timeout,
+            table=table, clock=clock, sleep=sleep, starter=starter,
+        )
+    finally:
+        _ACTIVE_SESSION_ID = None
+        _ACTIVE_SESSION_LOCK.release()
+
+
+def _run_test_locked(
+    entry: GameEntry,
+    session_id: str,
+    mode: str = MODE_STANDARD,
+    stop_event=None,
+    on_progress: Optional[Callable[[str], None]] = None,
+    on_pid: Optional[Callable[[int], None]] = None,
+    on_phase: Optional[Callable[[str], None]] = None,
+    manual_confirm: Optional[Callable[[GameEntry], bool]] = None,
+    cleanup: bool = False,
+    smoke_duration: Optional[float] = None,
+    launch_timeout: Optional[float] = None,
+    validation_time: Optional[float] = None,
+    exit_timeout: float = EXIT_CONFIRM_TIMEOUT,
+    table: Optional[ProcessTable] = None,
+    clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+    starter: Optional[Callable] = None,
+) -> TestResult:
     table = table or default_table()
     starter = starter or _start_process
     mode = (mode or entry.mode or MODE_STANDARD).lower()
@@ -579,8 +652,13 @@ def run_test(
         name=entry.name, launcher=entry.launcher, exe_path=entry.exe_path,
         launch_method=effective_launch_method(entry),
         launch_target=effective_launch_target(entry),
+        session_id=session_id,
     )
     notes = result.notes
+
+    def emit_phase(phase: str) -> None:
+        if on_phase:
+            on_phase(phase)
 
     def log(msg: str) -> None:
         notes.append(msg)
@@ -599,12 +677,20 @@ def run_test(
         result.finished_at = _now_iso()
         return result
 
+    if getattr(table, "is_incomplete", False):
+        result.halt_queue = True
+        result.halt_reason = (
+            "Process enumeration is incomplete; cannot safely verify ownership."
+        )
+        log(result.halt_reason)
+        return finish(STATUS_UNKNOWN, OUTCOME_INCOMPLETE_ENUM)
+
     plan = build_detection_plan(entry)
     lt = _launch_timeout_for(entry, launch_timeout)
     vt = _validation_time_for(entry, mode, smoke_duration, validation_time)
     result.validation_duration = vt
 
-    log(f"Testing '{entry.name}' [{entry.launcher}] mode={mode} "
+    log(f"Testing '{entry.name}' [{entry.launcher}] session={session_id} mode={mode} "
         f"method={result.launch_method} launch_timeout={lt:.0f}s validate={vt:.0f}s")
 
     # -- explicit manual mode -------------------------------------------
@@ -645,6 +731,8 @@ def run_test(
         log(f"Watching install folder: {plan.install_dir}")
 
     # -- pre-existing snapshot ------------------------------------------
+    if hasattr(table, "invalidate"):
+        table.invalidate()
     pre_existing: set = set()
     if plan.process_names:
         pre_existing |= set(table.pids_by_names(plan.process_names))
@@ -663,6 +751,7 @@ def run_test(
         return finish(status, OUTCOME_LAUNCH_ERROR, STAGE_GAME_FAILED)
 
     t_start = clock()
+    emit_phase("launching")
     proc, launcher_pid, status, err = starter(entry, command)
     if status:
         result.error_message = err
@@ -684,7 +773,11 @@ def run_test(
 
     while clock() < deadline:
         if stopped():
-            _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep)
+            emit_phase("closing")
+            _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep,
+                     plan=plan, pre_existing=pre_existing, clock=clock,
+                     exit_timeout=exit_timeout)
+            emit_phase("stopped")
             return finish(STATUS_STOPPED, OUTCOME_STOPPED)
 
         if plan.is_ea and not ea_infra_seen:
@@ -712,7 +805,11 @@ def run_test(
         late_deadline = clock() + LATE_START_GRACE
         while clock() < late_deadline:
             if stopped():
-                _cleanup(result, table, None, launcher_pid, cleanup, log, sleep)
+                emit_phase("closing")
+                _cleanup(result, table, None, launcher_pid, cleanup, log, sleep,
+                         plan=plan, pre_existing=pre_existing, clock=clock,
+                         exit_timeout=exit_timeout)
+                emit_phase("stopped")
                 return finish(STATUS_STOPPED, OUTCOME_STOPPED)
             pids, how = _candidate_pids(table, plan, pre_existing, launcher_pid)
             if pids:
@@ -722,7 +819,10 @@ def run_test(
                 result.pid = game_pid
                 result.verified_by = how
                 result.time_to_launch = round(clock() - t_start, 2)
-                _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep)
+                emit_phase("closing")
+                _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep,
+                         plan=plan, pre_existing=pre_existing, clock=clock,
+                         exit_timeout=exit_timeout)
                 return finish(STATUS_TIMEOUT, OUTCOME_LATE_START, STAGE_TIMEOUT)
             sleep(POLL_INTERVAL)
 
@@ -739,10 +839,14 @@ def run_test(
             outcome = OUTCOME_LAUNCHER_ONLY
             log(f"STAGE_TIMEOUT — game process "
                 f"'{', '.join(plan.process_names) or '?'}' never appeared within {lt:.0f}s.")
-        _cleanup(result, table, None, launcher_pid, cleanup, log, sleep)
+        emit_phase("closing")
+        _cleanup(result, table, None, launcher_pid, cleanup, log, sleep,
+                 plan=plan, pre_existing=pre_existing, clock=clock,
+                 exit_timeout=exit_timeout)
         return finish(STATUS_TIMEOUT, outcome, STAGE_TIMEOUT)
 
     # -- game detected -----------------------------------------------------
+    emit_phase("verifying")
     result.game_process_detected = True
     result.pid = game_pid
     result.verified_by = verified_by
@@ -802,25 +906,36 @@ def run_test(
     if table.alive(game_pid):
         result.game_survived = True
         log(f"GAME_SURVIVED — '{actual_name or game_pid}' still running after {vt:.0f}s. PASS.")
-        _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep)
+        emit_phase("closing")
+        _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep,
+                 plan=plan, pre_existing=pre_existing, clock=clock,
+                 exit_timeout=exit_timeout)
         outcome = OUTCOME_RESPAWNED if respawns else (
             OUTCOME_WRONG_PROCESS_NAME if wrong_name else OUTCOME_OK)
         return finish(STATUS_PASS, outcome, STAGE_GAME_SURVIVED)
 
     result.game_survived = False
     log("Game process exited before the validation window elapsed. FAIL.")
-    _cleanup(result, table, None, launcher_pid, cleanup, log, sleep)
+    emit_phase("closing")
+    _cleanup(result, table, None, launcher_pid, cleanup, log, sleep,
+             plan=plan, pre_existing=pre_existing, clock=clock,
+             exit_timeout=exit_timeout)
     return finish(STATUS_FAIL, OUTCOME_IMMEDIATE_EXIT, STAGE_GAME_FAILED)
 
 
 def _cleanup(result: TestResult, table: ProcessTable, game_pid: Optional[int],
              launcher_pid: Optional[int], cleanup: bool,
-             log: Callable[[str], None], sleep) -> None:
-    """Close what this test started — and only that.
+             log: Callable[[str], None], sleep,
+             plan: Optional[DetectionPlan] = None,
+             pre_existing: Optional[set] = None,
+             clock: Callable[[], float] = time.time,
+             exit_timeout: float = EXIT_CONFIRM_TIMEOUT) -> None:
+    """Close what this test started — and only that — then confirm exit.
 
     Terminates the detected game tree and the PID we created. Protected
-    processes are refused inside :mod:`travelready.processes`; survivors are
-    reported rather than escalated against.
+    processes are refused inside :mod:`travelready.processes`; survivors or
+    incomplete process tables set ``result.cleanup_ok = False`` and
+    ``result.halt_queue = True`` so the sequential queue halts safely.
     """
     if not cleanup:
         return
@@ -836,8 +951,202 @@ def _cleanup(result: TestResult, table: ProcessTable, game_pid: Optional[int],
         if not ok:
             ok_all = False
             survivors.append(pid)
+
+    # Confirm all owned/matching newly spawned processes have exited before returning.
+    owned_pids = {p for p in (game_pid, launcher_pid) if p is not None}
+    attempted_pids = set(owned_pids)
+    pre = pre_existing or set()
+    deadline = clock() + max(0.0, exit_timeout)
+    while True:
+        if getattr(table, "is_incomplete", False):
+            ok_all = False
+            result.halt_queue = True
+            result.halt_reason = (
+                "Process enumeration became incomplete during exit verification."
+            )
+            log(result.halt_reason)
+            break
+        still_alive = [p for p in owned_pids if table.alive(p)]
+        if plan is not None:
+            extra, _ = _candidate_pids(table, plan, pre, None)
+            for p in extra:
+                if p not in attempted_pids:
+                    attempted_pids.add(p)
+                    owned_pids.add(p)
+                    log(f"Closing newly spawned matching process {p} ({table.image_name_of(p)})")
+                    ok, lines = table.terminate_tree(p, GRACEFUL_WAIT, FORCE_WAIT, sleep=sleep)
+                    for line in lines:
+                        log(line)
+                    if not ok:
+                        ok_all = False
+                        if p not in survivors:
+                            survivors.append(p)
+                if table.alive(p) and p not in still_alive:
+                    still_alive.append(p)
+        if not still_alive:
+            break
+        if clock() >= deadline:
+            ok_all = False
+            for p in still_alive:
+                if p not in survivors:
+                    survivors.append(p)
+            break
+        sleep(POLL_INTERVAL)
+
+    # If a shell/URI/shortcut launch never yielded a trackable game PID, we cannot
+    # guarantee an asynchronous Gaming Services / AppsFolder launch isn't still starting.
+    if (
+        game_pid is None
+        and result.launch_method in (METHOD_URI, METHOD_SHELL, METHOD_SHORTCUT)
+        and result.status != STATUS_STOPPED
+    ):
+        result.halt_queue = True
+        if not result.halt_reason:
+            result.halt_reason = (
+                f"'{result.name}' was handed off to Windows/shell with no "
+                f"confirmed game PID; halting queue to prevent overlapping launches."
+            )
+
+    if not ok_all or survivors:
+        result.halt_queue = True
+        if not result.halt_reason:
+            result.halt_reason = (
+                f"'{result.name}' left surviving process(es) {survivors}; "
+                f"halting queue rather than launching the next game."
+            )
+
     result.cleanup_ok = ok_all
     result.survivors = survivors
+
+
+@dataclass
+class SequentialQueueState:
+    """Observable state of a sequential game verification queue."""
+
+    total: int
+    current_index: int = 0
+    current_name: str = ""
+    phase: str = "idle"  # launching | verifying | closing | stopped | completed | halted
+    pending: List[str] = field(default_factory=list)
+    completed: List[tuple[GameEntry, TestResult]] = field(default_factory=list)
+    halted_reason: str = ""
+    stopped: bool = False
+
+
+def run_sequential_queue(
+    entries: Sequence[GameEntry],
+    *,
+    mode: str = MODE_STANDARD,
+    cleanup: bool = True,
+    stop_event=None,
+    smoke_duration: Optional[float] = None,
+    launch_timeout: Optional[float] = None,
+    validation_time: Optional[float] = None,
+    exit_timeout: float = EXIT_CONFIRM_TIMEOUT,
+    table: Optional[ProcessTable] = None,
+    clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+    starter: Optional[Callable] = None,
+    manual_confirm: Optional[Callable[[GameEntry], bool]] = None,
+    on_progress: Optional[Callable[[str], None]] = None,
+    on_queue_update: Optional[Callable[[SequentialQueueState], None]] = None,
+    on_result: Optional[Callable[[GameEntry, TestResult], None]] = None,
+) -> SequentialQueueState:
+    """Run ``entries`` strictly one-at-a-time with exit & ownership gates.
+
+    Halts immediately if:
+    - ``stop_event`` is set,
+    - ``table.is_incomplete`` is True,
+    - a previous session is still active, or
+    - ``result.halt_queue`` / ``not result.cleanup_ok`` / ``result.survivors``.
+    """
+    queue = list(entries)
+    state = SequentialQueueState(
+        total=len(queue),
+        pending=[e.name for e in queue],
+    )
+
+    def notify() -> None:
+        if on_queue_update:
+            on_queue_update(state)
+
+    for idx, entry in enumerate(queue, 1):
+        if stop_event is not None and stop_event.is_set():
+            state.phase = "stopped"
+            state.stopped = True
+            state.halted_reason = "Stopped by user."
+            notify()
+            break
+
+        if table is not None and getattr(table, "is_incomplete", False):
+            state.phase = "halted"
+            state.halted_reason = (
+                "Process enumeration is incomplete; cannot safely start next game."
+            )
+            notify()
+            break
+
+        if active_session_id() is not None:
+            state.phase = "halted"
+            state.halted_reason = (
+                f"Previous test session ({active_session_id()}) is still active."
+            )
+            notify()
+            break
+
+        state.current_index = idx
+        state.current_name = entry.name
+        state.pending = [e.name for e in queue[idx:]]
+        state.phase = "launching"
+        notify()
+
+        def _phase_cb(p: str) -> None:
+            state.phase = p
+            notify()
+
+        result = run_test(
+            entry,
+            mode=mode,
+            stop_event=stop_event,
+            on_progress=on_progress,
+            on_phase=_phase_cb,
+            manual_confirm=manual_confirm,
+            cleanup=cleanup,
+            smoke_duration=smoke_duration,
+            launch_timeout=launch_timeout,
+            validation_time=validation_time,
+            exit_timeout=exit_timeout,
+            table=table,
+            clock=clock,
+            sleep=sleep,
+            starter=starter,
+        )
+        state.completed.append((entry, result))
+        if on_result:
+            on_result(entry, result)
+
+        if stop_event is not None and stop_event.is_set():
+            state.phase = "stopped"
+            state.stopped = True
+            state.halted_reason = "Stopped by user."
+            notify()
+            break
+
+        if result.halt_queue or not result.cleanup_ok or result.survivors:
+            state.phase = "halted"
+            state.halted_reason = (
+                result.halt_reason
+                or f"'{entry.name}' did not clean up safely; halting queue."
+            )
+            notify()
+            break
+
+    if state.phase not in ("stopped", "halted"):
+        state.phase = "completed"
+        state.current_name = ""
+        state.pending = []
+        notify()
+    return state
 
 
 def summarize(results: Sequence[TestResult]) -> dict:

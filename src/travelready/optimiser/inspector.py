@@ -19,9 +19,18 @@ from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from ..library import GameEntry, as_path
-from .configio import ConfigError, IniDocument, JsonDocument, load_document
+from .configio import (
+    ConfigError, IniDocument, JsonDocument, KeyValueDocument, XmlDocument,
+    load_document,
+)
+from .kb import GameCatalogEntry
 from .model import SettingValue
 from .safety import classify_path
+from .schemas import (
+    ConfigSchema as VersionedConfigSchema,
+    resolve_authoritative_schema,
+    resolve_locators,
+)
 
 # --------------------------------------------------------------------------
 # known configuration schemas
@@ -170,6 +179,9 @@ class InspectedFile:
     readable: bool
     values: Dict[str, SettingValue] = field(default_factory=dict)
     note: str = ""
+    editable: bool = True
+    candidate_schema_id: str = ""
+    authoritative_schema_id: str = ""
 
     @property
     def recognised(self) -> bool:
@@ -183,6 +195,7 @@ class Inspection:
     game_name: str
     files: List[InspectedFile] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
+    candidates: List[str] = field(default_factory=list)
 
     def current(self, setting: str) -> SettingValue:
         for f in self.files:
@@ -247,8 +260,8 @@ def read_config_file(path: str) -> InspectedFile:
 def inspect_game(entry: GameEntry, *, paths: Optional[Sequence[str]] = None,
                  exists=os.path.isfile) -> Inspection:
     """Find and read this game's configuration. Performs **no** writes."""
-    inspection = Inspection(game_name=entry.name)
     candidates = list(paths) if paths is not None else candidate_config_paths(entry)
+    inspection = Inspection(game_name=entry.name, candidates=list(candidates))
     found = [p for p in candidates if exists(p)]
     if not found:
         inspection.warnings.append(
@@ -262,4 +275,128 @@ def inspect_game(entry: GameEntry, *, paths: Optional[Sequence[str]] = None,
         inspection.warnings.append(
             "Configuration files were found but none matches a format TravelReady "
             "understands, so no setting can be changed automatically.")
+    return inspection
+
+
+def read_config_with_catalog(
+    path: str,
+    catalog_entry: Optional[GameCatalogEntry],
+) -> InspectedFile:
+    """Read-only inspection using G3 explicit schema authorisation.
+
+    A filename-matched schema without explicit listing in
+    ``catalog_entry.supported_schemas`` is reported as ``candidate_schema_id``
+    with ``editable=False`` (fail closed).
+    """
+    auth_schema, cand_schema = resolve_authoritative_schema(path, catalog_entry)
+    active_schema: Optional[VersionedConfigSchema] = auth_schema or cand_schema
+    editable = auth_schema is not None
+
+    verdict = classify_path(path, must_exist=True)
+    if verdict.blocked:
+        return InspectedFile(
+            path=path, schema=None, readable=False,
+            note=f"Not inspected: {verdict.reason}",
+            editable=False,
+            candidate_schema_id=cand_schema.schema_id if cand_schema else "",
+            authoritative_schema_id=auth_schema.schema_id if auth_schema else "",
+        )
+
+    expected_fmt = active_schema.format_type if active_schema else None
+    try:
+        document = load_document(path, expected_format=expected_fmt)
+    except (ConfigError, OSError) as exc:
+        return InspectedFile(
+            path=path, schema=None, readable=False, note=str(exc),
+            editable=False,
+            candidate_schema_id=cand_schema.schema_id if cand_schema else "",
+            authoritative_schema_id=auth_schema.schema_id if auth_schema else "",
+        )
+
+    if not getattr(document, "parse_ok", True):
+        return InspectedFile(
+            path=path, schema=None, readable=False,
+            note=getattr(document, "parse_note", "Parse failed"),
+            editable=False,
+            candidate_schema_id=cand_schema.schema_id if cand_schema else "",
+            authoritative_schema_id=auth_schema.schema_id if auth_schema else "",
+        )
+
+    values: Dict[str, SettingValue] = {}
+    unsupported = set(catalog_entry.unsupported_settings) if catalog_entry else set()
+    if active_schema is not None:
+        for mapping in active_schema.mappings:
+            if mapping.canonical_setting in unsupported:
+                continue
+            if mapping.is_composite:
+                parts: List[str] = []
+                missing = False
+                for ukey in mapping.underlying_keys:
+                    raw = document.get(ukey, mapping.section or None)
+                    if raw is None and mapping.section:
+                        raw = document.get(ukey)
+                    if raw is None:
+                        missing = True
+                        break
+                    parts.append(str(raw).strip())
+                if not missing and len(parts) == 2:
+                    combined = f"{parts[0]}x{parts[1]}"
+                    values[mapping.canonical_setting] = SettingValue(
+                        key=mapping.canonical_setting,
+                        value=combined,
+                        raw=combined,
+                        location=f"{os.path.basename(path)} {mapping.config_key}",
+                    )
+            else:
+                raw = document.get(mapping.config_key, mapping.section or None)
+                if raw is None and mapping.section and isinstance(document, IniDocument):
+                    raw = document.get(mapping.config_key)
+                if raw is None:
+                    continue
+                values[mapping.canonical_setting] = SettingValue(
+                    key=mapping.canonical_setting,
+                    value=mapping.codec.decode(str(raw)),
+                    raw=str(raw),
+                    location=f"{os.path.basename(path)} {mapping.config_key}",
+                )
+
+    note = ""
+    if not editable:
+        note = (
+            f"Candidate schema '{cand_schema.schema_id}' is not explicitly authorised "
+            f"in GameCatalogEntry.supported_schemas; inspection-only."
+            if cand_schema else
+            "File format not recognised; inspection-only."
+        )
+    return InspectedFile(
+        path=path,
+        schema=None,
+        readable=True,
+        values=values,
+        note=note,
+        editable=editable,
+        candidate_schema_id=cand_schema.schema_id if cand_schema else "",
+        authoritative_schema_id=auth_schema.schema_id if auth_schema else "",
+    )
+
+
+def inspect_catalog_game(
+    entry: GameEntry,
+    catalog_entry: Optional[GameCatalogEntry],
+    *,
+    paths: Optional[Sequence[str]] = None,
+    exists=os.path.isfile,
+) -> Inspection:
+    """Read-only inspection using G2 GameCatalogEntry + G3 ConfigLocators."""
+    if paths is not None:
+        candidates = list(paths)
+    else:
+        candidates = [p for _, p in resolve_locators(entry, catalog_entry)]
+    inspection = Inspection(game_name=entry.name, candidates=candidates)
+    found = [p for p in candidates if exists(p)]
+    if not found:
+        inspection.warnings.append("No explicitly configured config file was found.")
+        return inspection
+    for p in found:
+        inspection.files.append(read_config_with_catalog(p, catalog_entry))
     return inspection

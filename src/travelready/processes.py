@@ -102,6 +102,8 @@ class ProcessTable:
     Windows implementation and the test double share identical semantics.
     """
 
+    is_incomplete: bool = False
+
     # -- to implement ------------------------------------------------------
 
     def snapshot(self) -> List[ProcInfo]:
@@ -263,20 +265,29 @@ class WindowsProcessTable(ProcessTable):
     # -- command helpers ---------------------------------------------------
 
     @staticmethod
-    def _run(cmd: Sequence[str], timeout: int = _TIMEOUT) -> str:
+    def _run_with_status(cmd: Sequence[str], timeout: int = _TIMEOUT) -> tuple[bool, str]:
         try:
             proc = subprocess.run(
-                list(cmd), capture_output=True, text=True,
+                list(cmd), capture_output=True,
                 timeout=timeout, creationflags=_NO_WINDOW,
             )
-            return proc.stdout or ""
+            stdout_text = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+            return (proc.returncode == 0), stdout_text
         except (OSError, subprocess.SubprocessError):
-            return ""
+            return False, ""
+
+    @staticmethod
+    def _run(cmd: Sequence[str], timeout: int = _TIMEOUT) -> str:
+        return WindowsProcessTable._run_with_status(cmd, timeout)[1]
+
+    @classmethod
+    def _powershell_with_status(cls, script: str, timeout: int = _TIMEOUT) -> tuple[bool, str]:
+        exe = os.environ.get("TRAVELREADY_POWERSHELL") or "powershell"
+        return cls._run_with_status([exe, "-NoProfile", "-NonInteractive", "-Command", script], timeout)
 
     @classmethod
     def _powershell(cls, script: str, timeout: int = _TIMEOUT) -> str:
-        exe = os.environ.get("TRAVELREADY_POWERSHELL") or "powershell"
-        return cls._run([exe, "-NoProfile", "-NonInteractive", "-Command", script], timeout)
+        return cls._powershell_with_status(script, timeout)[1]
 
     # -- snapshot ----------------------------------------------------------
 
@@ -287,20 +298,108 @@ class WindowsProcessTable(ProcessTable):
         now = time.time()
         if self._cache and (now - self._cache_at) < self._cache_ttl:
             return self._cache
-        rows = self._snapshot_cim()
-        if not rows:
-            rows = self._snapshot_tasklist()
+        if "_snapshot_cim" in self.__dict__:
+            rows, win32_ok = [], False
+        else:
+            rows, win32_ok = self._snapshot_win32()
+        if not win32_ok or not rows:
+            rows, cim_ok = self._snapshot_cim()
+            if not cim_ok or not rows:
+                # Fallback to tasklist if Win32 & CIM queries failed
+                tasklist_rows, tasklist_ok = self._snapshot_tasklist()
+                if tasklist_rows:
+                    rows = tasklist_rows
+                    # Tasklist provides names and PIDs only (no exe_path, no ppid).
+                    # A non-empty fallback is NOT complete.
+                    self.is_incomplete = True
+                else:
+                    self.is_incomplete = bool(IS_WINDOWS)
+            else:
+                self.is_incomplete = False
+        else:
+            self.is_incomplete = False
         self._cache, self._cache_at = rows, now
         return rows
 
-    def _snapshot_cim(self) -> List[ProcInfo]:
+    def _snapshot_win32(self) -> tuple[List[ProcInfo], bool]:
+        """Fast read-only Win32 Toolhelp32 snapshot (pid, ppid, name, exe_path)."""
+        if not IS_WINDOWS:
+            return [], True
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            TH32CS_SNAPPROCESS = 0x00000002
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+            class PROCESSENTRY32W(ctypes.Structure):
+                _fields_ = [
+                    ("dwSize", wintypes.DWORD),
+                    ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD),
+                    ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+                    ("th32ModuleID", wintypes.DWORD),
+                    ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD),
+                    ("pcPriClassBase", ctypes.c_long),
+                    ("dwFlags", wintypes.DWORD),
+                    ("szExeFile", wintypes.WCHAR * 260),
+                ]
+
+            k32 = ctypes.windll.kernel32
+            k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.QueryFullProcessImageNameW.argtypes = [
+                wintypes.HANDLE,
+                wintypes.DWORD,
+                wintypes.LPWSTR,
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+
+            snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+            if snap == INVALID_HANDLE_VALUE or not snap:
+                return [], False
+
+            rows: List[ProcInfo] = []
+            try:
+                pe = PROCESSENTRY32W()
+                pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
+                ok = k32.Process32FirstW(snap, ctypes.byref(pe))
+                buf = ctypes.create_unicode_buffer(1024)
+                while ok:
+                    pid = int(pe.th32ProcessID)
+                    ppid = int(pe.th32ParentProcessID)
+                    name = str(pe.szExeFile or "").strip()
+                    exe_path = ""
+                    if pid > 0:
+                        hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                        if hproc:
+                            try:
+                                size = wintypes.DWORD(1024)
+                                if k32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):
+                                    exe_path = buf.value
+                            finally:
+                                k32.CloseHandle(hproc)
+                    rows.append(ProcInfo(pid=pid, name=name, ppid=ppid, exe_path=exe_path))
+                    ok = k32.Process32NextW(snap, ctypes.byref(pe))
+            finally:
+                k32.CloseHandle(snap)
+            return rows, bool(rows)
+        except Exception:
+            return [], False
+
+    def _snapshot_cim(self) -> tuple[List[ProcInfo], bool]:
         """Full table including executable paths and parent PIDs (read-only)."""
         if not IS_WINDOWS:
-            return []
-        out = self._powershell(
+            return [], True
+        ok, out = self._powershell_with_status(
             "Get-CimInstance Win32_Process | ForEach-Object { "
             "\"$($_.ProcessId)|$($_.Name)|$($_.ParentProcessId)|$($_.ExecutablePath)\" }"
         )
+        if not ok or not out.strip():
+            return [], False
         rows: List[ProcInfo] = []
         for line in out.splitlines():
             parts = line.strip().split("|", 3)
@@ -312,13 +411,15 @@ class WindowsProcessTable(ProcessTable):
                 ppid=int(parts[2]) if parts[2].strip().isdigit() else 0,
                 exe_path=(parts[3].strip() if len(parts) > 3 else ""),
             ))
-        return rows
+        return rows, bool(rows)
 
-    def _snapshot_tasklist(self) -> List[ProcInfo]:
+    def _snapshot_tasklist(self) -> tuple[List[ProcInfo], bool]:
         """Fallback when CIM is unavailable: names and PIDs only."""
         if not IS_WINDOWS:
-            return []
-        out = self._run(["tasklist", "/FO", "CSV", "/NH"])
+            return [], True
+        ok, out = self._run_with_status(["tasklist", "/FO", "CSV", "/NH"])
+        if not ok or not out.strip():
+            return [], False
         rows: List[ProcInfo] = []
         for line in out.splitlines():
             line = line.strip()
@@ -328,14 +429,14 @@ class WindowsProcessTable(ProcessTable):
             if len(cols) < 2 or not cols[1].strip().isdigit():
                 continue
             rows.append(ProcInfo(pid=int(cols[1].strip()), name=cols[0].strip()))
-        return rows
+        return rows, bool(rows)
 
     def _kill(self, pid: int, force: bool) -> bool:
         if not IS_WINDOWS:
             return False
-        cmd = ["taskkill", "/PID", str(pid)]
+        cmd = ["taskkill", "/T", "/PID", str(pid)]
         if force:
-            cmd.append("/F")
+            cmd.insert(1, "/F")
         self._run(cmd, timeout=15)
         self.invalidate()
         return not self.alive(pid)

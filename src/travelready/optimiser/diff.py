@@ -8,14 +8,16 @@ being withheld.
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from ..library import GameEntry
-from .inspector import Inspection, inspect_game
+from ..library import GameEntry, identity_key
+from .inspector import Inspection, inspect_game, schema_for_file
 from .model import (
     BLOCKED, CATEGORY_DEVICE, CAUTION, MANUAL, RESEARCH_REQUIRED, SAFE,
     TARGET_DEVICE, ChangePlan, GameProfile, ProposedChange, SettingValue,
-    category_of,
+    category_of, CONFIG_INSPECTED, CONFIG_NOT_FOUND, CONFIG_UNSUPPORTED,
+    CHANGES_AVAILABLE, NO_PROFILE, PREPARATION_COMPLETE, PROFILE_AVAILABLE,
+    SETTINGS_NOT_CHECKED,
 )
 from .profiles import ProfileStore
 from .rogallylife.capability import SCOPE_GAME, capability_for
@@ -38,7 +40,7 @@ def build_plan(entry: GameEntry, profile: Optional[GameProfile],
         return plan
 
     inspection = inspection if inspection is not None else inspect_game(entry)
-    plan.config_files = [f.path for f in inspection.files if f.readable]
+    plan.config_files = [f.path for f in inspection.files if f.readable and f.recognised]
     plan.warnings.extend(inspection.warnings)
 
     device_verdict = classify_device(profile.device, target_device)
@@ -113,33 +115,133 @@ def plan_for_game(entry: GameEntry, store: Optional[ProfileStore] = None,
     so the UI can explain both.
     """
     store = store or ProfileStore.load()
+    if resolver is not None and getattr(resolver, "store", None) is None:
+        resolver.store = store
+
+    if resolver is not None:
+        resolution = resolver.resolve(entry, mode=mode)
+        plan = build_plan(entry, resolution.profile, target_device=target_device)
+        plan.resolution = resolution
+        if resolution.profile is None:
+            plan.warnings = [w for w in plan.warnings if "No ROG Ally Life profile" not in w]
+            if resolution.needs_review:
+                plan.warnings.append(
+                    f"A possible ROG Ally Life match was found but is below the automatic "
+                    f"threshold: '{resolution.match.matched_title}' "
+                    f"(confidence {resolution.match.confidence:.2f} — "
+                    f"{resolution.match.reason}). Review it before using it.")
+            elif resolution.status == "no_profiles_published":
+                plan.warnings.append(
+                    f"ROG Ally Life has a page for '{resolution.match.matched_title}' but "
+                    f"no usable settings profile could be read from it.")
+            else:
+                plan.warnings.append(
+                    "NO PROFILE FOUND - ROG Ally Life has no recommendation for this game. "
+                    "TravelReady does not substitute settings from anywhere else.")
+        return plan
+
     profile = store.find(entry.name, target_device, entry.launcher)
-    if profile is not None:
-        return build_plan(entry, profile, target_device=target_device)
+    return build_plan(entry, profile, target_device=target_device)
 
-    if resolver is None:
-        return build_plan(entry, None, target_device=target_device)
 
-    resolution = resolver.resolve(entry, mode=mode)
-    plan = build_plan(entry, resolution.profile, target_device=target_device)
-    plan.resolution = resolution
-    if resolution.profile is None:
-        plan.warnings = [w for w in plan.warnings if "No ROG Ally Life profile" not in w]
-        if resolution.needs_review:
-            plan.warnings.append(
-                f"A possible ROG Ally Life match was found but is below the automatic "
-                f"threshold: '{resolution.match.matched_title}' "
-                f"(confidence {resolution.match.confidence:.2f} — "
-                f"{resolution.match.reason}). Review it before using it.")
-        elif resolution.status == "no_profiles_published":
-            plan.warnings.append(
-                f"ROG Ally Life has a page for '{resolution.match.matched_title}' but "
-                f"no usable settings profile could be read from it.")
-        else:
-            plan.warnings.append(
-                "NO PROFILE FOUND - ROG Ally Life has no recommendation for this game. "
-                "TravelReady does not substitute settings from anywhere else.")
-    return plan
+UNSUPPORTED_CONFIG_GAMES: Dict[str, str] = {
+    "cyberpunk 2077": "REDengine JSON",
+    "elden ring": "FromSoftware XML",
+    "baldur's gate 3": "Larian LSX",
+    "hades": "Supergiant SJSON",
+    "dead cells": "binary data",
+}
+
+
+def classify_settings_state(
+    entry: GameEntry,
+    resolver=None,
+    *,
+    store: Optional[ProfileStore] = None,
+    target_device: str = TARGET_DEVICE,
+    inspection: Optional[Inspection] = None,
+    plan: Optional[ChangePlan] = None,
+) -> Tuple[str, Optional[ChangePlan], str]:
+    """Classify the exact settings and configuration state of ``entry``.
+
+    Returns ``(state, plan, detail)`` where state is one of:
+      PROFILE_AVAILABLE, CONFIG_NOT_FOUND, CONFIG_UNSUPPORTED,
+      CONFIG_INSPECTED, CHANGES_AVAILABLE, PREPARATION_COMPLETE,
+      NO_PROFILE, or NOT_CHECKED.
+    """
+    if plan is None:
+        if resolver is None and store is None:
+            return SETTINGS_NOT_CHECKED, None, "settings resolver not available"
+        plan = plan_for_game(entry, store=store, target_device=target_device, resolver=resolver)
+
+    if plan.profile is None:
+        return NO_PROFILE, plan, "no profile available"
+
+    profile = plan.profile
+    game_norm = identity_key(entry.name or profile.game_name)
+
+    # 1. Unsupported configuration formats remain advisory/manual
+    for unsup_name, unsup_fmt in UNSUPPORTED_CONFIG_GAMES.items():
+        if identity_key(unsup_name) == game_norm:
+            plan._config_not_found = False
+            return (
+                CONFIG_UNSUPPORTED,
+                plan,
+                f"Configuration uses {unsup_fmt}; TravelReady has no automated codec for this format. Profile is advisory only.",
+            )
+
+    hint = str(getattr(profile, "config_hint", "") or "").lower()
+    if hint in ("unsupported", "manual", "json", "xml", "lsx", "sjson", "binary"):
+        plan._config_not_found = False
+        return (
+            CONFIG_UNSUPPORTED,
+            plan,
+            f"Configuration format ({hint}) is not supported for automated changes. Profile is advisory only.",
+        )
+
+    # 2. Recognised configuration files found on disk
+    if plan.config_files:
+        applicable = plan.applicable()
+        if applicable:
+            return (
+                CHANGES_AVAILABLE,
+                plan,
+                f"{len(applicable)} safe recommended setting(s) differ from current configuration.",
+            )
+        if plan.already_correct:
+            return (
+                PREPARATION_COMPLETE,
+                plan,
+                "All supported settings already match recommendations.",
+            )
+        return (
+            CONFIG_INSPECTED,
+            plan,
+            "Configuration inspected; no automatable settings to change.",
+        )
+
+    # 3. No recognised config file was found on disk.
+    # Check if the game is targeting a known schema (Unreal Engine GameUserSettings.ini)
+    is_unreal = (
+        "unreal" in getattr(entry, "engine", "").lower()
+        or getattr(entry, "config_schema", "").lower() in ("unreal", "gameusersettings.ini")
+        or hint in ("unreal", "gameusersettings.ini")
+        or any("gameusersettings.ini" in str(p).lower() for p in getattr(inspection, "candidates", []))
+    )
+    if is_unreal:
+        plan._config_not_found = True
+        return (
+            CONFIG_NOT_FOUND,
+            plan,
+            "Recognised configuration file (GameUserSettings.ini) not found on disk.",
+        )
+
+    plan._config_not_found = False
+    return (
+        CONFIG_UNSUPPORTED,
+        plan,
+        "Configuration format is not supported for automated changes; profile is advisory only.",
+    )
 
 
 def render_plan(plan: ChangePlan) -> str:
@@ -237,3 +339,21 @@ def render_plan(plan: ChangePlan) -> str:
     for warning in plan.warnings:
         lines.append(f"! {warning}")
     return "\n".join(lines)
+
+
+def plan_from_recommendation_set(
+    rec_set,
+    entry: GameEntry,
+    inspection: Optional[Inspection] = None,
+    *,
+    target_device: str = TARGET_DEVICE,
+) -> ChangePlan:
+    """Build a standard ChangePlan from a G4 RecommendationSet."""
+    from .recommender import recommendation_set_to_change_plan
+
+    return recommendation_set_to_change_plan(
+        rec_set,
+        entry,
+        inspection,
+        target_device=target_device,
+    )

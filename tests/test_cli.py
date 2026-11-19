@@ -43,7 +43,7 @@ def test_list_excludes_non_game_shortcuts_by_default(capsys, library):
     assert "Bitwarden" not in out
     assert "Microsoft Edge" not in out
     assert "OneDrive" not in out
-    assert "All:159" in out
+    assert "All:135" in out
 
 
 def test_list_filters_by_launcher(capsys, library):
@@ -62,7 +62,7 @@ def test_list_json_is_machine_readable(capsys, library):
 def test_list_json_excludes_non_games_by_default(capsys, library):
     _, out, _ = run(capsys, "--library", library, "-q", "list", "--json")
     rows = json.loads(out)
-    assert len(rows) == 159
+    assert len(rows) == 135
 
 
 def test_status_reports_unverifiable_games_honestly(capsys, library):

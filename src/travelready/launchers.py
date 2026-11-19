@@ -210,6 +210,19 @@ class XboxAdapter(LauncherAdapter):
     infrastructure_processes = ("xboxpcapp.exe", "gamingservices.exe",
                                 "gamelaunchhelper.exe", "gamebar.exe")
 
+    _installed_cache: Optional[Tuple[float, Optional[bool]]] = None
+    _installed_cache_ttl: float = 15.0
+
+    @classmethod
+    def invalidate_installed_cache(cls) -> None:
+        """Invalidate the in-memory detection cache and underlying discovery cache."""
+        cls._installed_cache = None
+        try:
+            from .discovery import clear_start_apps_cache
+            clear_start_apps_cache()
+        except (ImportError, AttributeError):
+            pass
+
     def capabilities(self) -> LauncherCapabilities:
         return LauncherCapabilities(
             launch=_full("shell:AppsFolder\\<AppUserModelID>, the documented route"),
@@ -224,9 +237,24 @@ class XboxAdapter(LauncherAdapter):
         )
 
     def _detect_installed(self) -> Optional[bool]:
-        from .discovery import get_start_apps
+        import time
 
-        return bool(get_start_apps())
+        now = time.monotonic()
+        if XboxAdapter._installed_cache is not None:
+            cached_time, cached_val = XboxAdapter._installed_cache
+            if (now - cached_time) < XboxAdapter._installed_cache_ttl:
+                return cached_val
+
+        from .discovery import get_start_apps, is_start_apps_healthy
+
+        apps = get_start_apps()
+        if not is_start_apps_healthy():
+            # PowerShell failed or timed out: cannot determine installation state conservatively
+            return None
+
+        res = bool(apps)
+        XboxAdapter._installed_cache = (now, res)
+        return res
 
     def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
         return ("Launch the game once while online so Xbox refreshes its licence. "

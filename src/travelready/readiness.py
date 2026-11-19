@@ -24,8 +24,9 @@ STATE_ATTENTION = "ATTENTION"
 STATE_MANUAL = "MANUAL"
 STATE_UNTESTED = "UNTESTED"
 STATE_PREPARING = "PREPARING"
+STATE_UNSUPPORTED = "UNSUPPORTED"
 STATES = [STATE_READY, STATE_STALE, STATE_ATTENTION, STATE_MANUAL,
-          STATE_UNTESTED, STATE_PREPARING]
+          STATE_UNTESTED, STATE_PREPARING, STATE_UNSUPPORTED]
 
 FAIL_STATUSES = {"FAIL", "TIMEOUT", "NOT_FOUND", "ACCESS_DENIED"}
 PASS_STATUSES = {"PASS"}
@@ -47,6 +48,7 @@ STATE_COLORS = {
     STATE_MANUAL: "#1565c0",
     STATE_UNTESTED: "#546e7a",
     STATE_PREPARING: "#6a1b9a",
+    STATE_UNSUPPORTED: "#546e7a",
 }
 
 #: Shown for an Xbox entry whose game process could not be resolved. Note the
@@ -101,7 +103,23 @@ def age_text(entry, now: Optional[datetime] = None) -> str:
 
 def state_of(entry, stale_days: int = DEFAULT_STALE_DAYS,
              now: Optional[datetime] = None) -> str:
-    """Compute the readiness state for a game entry."""
+    """Compute the readiness state for a game entry.
+
+    A successful launch test alone does not establish offline readiness if
+    the launcher or game does not support offline play.
+    """
+    verification = str(getattr(entry, "verification", "") or "").strip().lower()
+    if verification == "unsupported" or getattr(entry, "offline_support", "") == "unsupported" or getattr(entry, "offline_playable", True) is False:
+        return STATE_UNSUPPORTED
+
+    try:
+        from .launchers import NONE, adapter_for
+        adapter = adapter_for(getattr(entry, "launcher", ""))
+        if adapter and adapter.capabilities().prepare_for_offline.level == NONE:
+            return STATE_UNSUPPORTED
+    except Exception:
+        pass
+
     status = str(getattr(entry, "last_result", "") or "").strip().upper()
     if not status:
         return STATE_UNTESTED
@@ -110,6 +128,8 @@ def state_of(entry, stale_days: int = DEFAULT_STALE_DAYS,
     if status in MANUAL_STATUSES:
         return STATE_MANUAL
     if status in PASS_STATUSES:
+        if verification == "manual":
+            return STATE_MANUAL
         days = readiness_age_days(entry, now)
         if days is None:
             return STATE_READY
@@ -147,7 +167,7 @@ def prepare_targets(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
     targets, skipped = [], []
     for entry in entries:
         ok, _ = can_auto_close(entry)
-        if not ok:
+        if not ok or state_of(entry, stale_days, now) == STATE_UNSUPPORTED:
             skipped.append(entry)
             continue
         if not reverify_ready and state_of(entry, stale_days, now) == STATE_READY:
@@ -195,31 +215,62 @@ _SETTINGS_FROM_STATUS = {
 
 
 def settings_state_of(entry, resolver=None) -> str:
-    """Whether a ROG Ally Life profile is available for ``entry``.
+    """Whether a ROG Ally Life profile or bundled profile is available for ``entry``.
 
     Reported *beside* launch readiness and never affecting it: a game with no
     published recommendation is still perfectly launchable, and TravelReady
     must not hold up Prepare-for-Travel because an optional optimisation is
     unavailable.
 
-    ``Not checked`` and ``No profile`` are deliberately different answers. An
-    unsynced cache means we have not looked; only a synced cache that returned
-    nothing means the source has no recommendation. Reporting the first as the
-    second turns a temporary network problem into a permanent-looking fact.
+    A profile match alone does not produce Ready: unsupported configuration
+    formats (Cyberpunk, Elden Ring, BG3, Hades, Dead Cells) and missing config
+    files remain Manual/advisory.
     """
     if resolver is None:
         return SETTINGS_UNKNOWN
-    cache = getattr(resolver, "cache", None)
-    index = getattr(cache, "index", None)
-    if not getattr(index, "entries", None):
+
+    from .optimiser.diff import classify_settings_state
+    from .optimiser.model import (
+        CHANGES_AVAILABLE, CONFIG_INSPECTED, CONFIG_NOT_FOUND,
+        CONFIG_UNSUPPORTED, NO_PROFILE, PREPARATION_COMPLETE,
+        SETTINGS_NOT_CHECKED,
+    )
+
+    state, plan, _ = classify_settings_state(entry, resolver=resolver)
+
+    if state == NO_PROFILE:
+        cache = getattr(resolver, "cache", None)
+        index = getattr(cache, "index", None)
+        if not getattr(index, "entries", None):
+            return SETTINGS_UNKNOWN
+        resolution = resolver.resolve(entry)
+        if resolution.needs_review or resolution.status == "no_profiles_published":
+            return SETTINGS_REVIEW
+        return SETTINGS_NONE
+
+    if state == SETTINGS_NOT_CHECKED:
         return SETTINGS_UNKNOWN
-    resolution = resolver.resolve(entry)
-    state = _SETTINGS_FROM_STATUS.get(resolution.status, SETTINGS_UNKNOWN)
-    if state == SETTINGS_READY and resolution.profile is not None:
-        applicable = [r for r in resolution.profile.recommendations
-                      if r.category == "game"]
-        if not applicable:
-            return SETTINGS_MANUAL
+
+    if state in (CONFIG_UNSUPPORTED, CONFIG_NOT_FOUND):
+        return SETTINGS_MANUAL
+
+    if state in (CHANGES_AVAILABLE, PREPARATION_COMPLETE, CONFIG_INSPECTED):
+        return SETTINGS_READY
+
+    return SETTINGS_MANUAL
+
+
+def settings_detailed_state_of(entry, resolver=None) -> str:
+    """Return the explicit settings state:
+    PROFILE_AVAILABLE, CONFIG_NOT_FOUND, CONFIG_UNSUPPORTED,
+    CONFIG_INSPECTED, CHANGES_AVAILABLE, PREPARATION_COMPLETE,
+    NO_PROFILE, or NOT_CHECKED.
+    """
+    if resolver is None:
+        from .optimiser.model import SETTINGS_NOT_CHECKED
+        return SETTINGS_NOT_CHECKED
+    from .optimiser.diff import classify_settings_state
+    state, _, _ = classify_settings_state(entry, resolver=resolver)
     return state
 
 
@@ -227,4 +278,6 @@ def is_travel_ready(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
                     now: Optional[datetime] = None) -> bool:
     """True when nothing in the selection still needs attention."""
     summary = summarize(entries, stale_days, now)
-    return summary[STATE_ATTENTION] == 0 and summary[STATE_UNTESTED] == 0
+    return (summary.get(STATE_ATTENTION, 0) == 0 and
+            summary.get(STATE_UNTESTED, 0) == 0 and
+            summary.get(STATE_UNSUPPORTED, 0) == 0)

@@ -237,16 +237,30 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
 
         note(f"[{run.completed + 1}/{run.total}] {identity.canonical_title}")
         try:
+            launch_res = None
             if options.launch:
-                launcher(identity, options, note, stop_event)
+                launch_res = launcher(identity, options, note, stop_event)
             report = assess(identity, env=env, resolver=resolver)
         except Exception as exc:                      # one game must not kill a run
+            launch_res = None
             report = assess(identity, env=env, resolver=resolver)
             report.actions.append(f"Preparation raised an error: {exc}")
             note(f"    error: {exc}")
         run.done[key] = report.to_dict()
         if save:
             run.save(run_path)
+        if launch_res is not None and (
+            getattr(launch_res, "halt_queue", False)
+            or not getattr(launch_res, "cleanup_ok", True)
+            or getattr(launch_res, "survivors", None)
+        ):
+            reason = getattr(launch_res, "halt_reason", "") or "previous game did not exit safely"
+            run.status = STATUS_INTERRUPTED
+            run.stop_reason = reason
+            note(f"Halted preparation safely: {reason}")
+            if save:
+                run.save(run_path)
+            return run
 
     run.status = STATUS_COMPLETE
     run.finished_at = _now()
@@ -256,7 +270,7 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
 
 
 def _launch_and_verify(identity: GameIdentity, options: PrepareOptions,
-                       note: Callable[[str], None], stop_event) -> None:
+                       note: Callable[[str], None], stop_event):
     """Launch the best installation and record the result on its entry."""
     from . import history
     from .apppaths import data_file as _data_file
@@ -264,7 +278,7 @@ def _launch_and_verify(identity: GameIdentity, options: PrepareOptions,
 
     installation = identity.best_installation()
     if installation is None:
-        return
+        return None
     entry = installation.entry
     result = run_test(entry, mode=MODE_SMOKE, stop_event=stop_event,
                       on_progress=note, cleanup=options.cleanup,
@@ -276,6 +290,7 @@ def _launch_and_verify(identity: GameIdentity, options: PrepareOptions,
         entry.expected_process = result.corrected_process
         note(f"    learned the real process name: {result.corrected_process}")
     history.append_results([result], _data_file("history.json"))
+    return result
 
 
 # --------------------------------------------------------------------------

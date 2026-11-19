@@ -33,6 +33,15 @@ from . import (
     history, identity as identity_mod, launch_tester as lt, launchers, preparation,
     prepare_run, readiness,
 )
+from .benchmark import (  # noqa: F401
+    collectors as _benchmark_collectors,
+    models as _benchmark_models,
+    refinement as _benchmark_refinement,
+    runner as _benchmark_runner,
+    stats as _benchmark_stats,
+    store as _benchmark_store,
+    validator as _benchmark_validator,
+)
 from .apppaths import data_file
 from .library import (
     GameEntry, LIBRARY_FILE, SCAN_FOLDERS_FILE, LAUNCHERS, export_games,
@@ -256,8 +265,22 @@ def cmd_ready(args) -> int:
             preparation.READINESS_ORDER.index(r.readiness), r.game.lower())):
         if args.only and report.readiness != args.only:
             continue
-        settings = {"PASS": "profile", "WARN": "none", "UNKNOWN": "not checked",
-                    "NOT_APPLICABLE": "-"}.get(report.settings_state, "-")
+        cfg_state = getattr(report, "config_state", "")
+        settings_map = {
+            "PREPARATION_COMPLETE": "optimised",
+            "CHANGES_AVAILABLE": "changes",
+            "CONFIG_UNSUPPORTED": "advisory",
+            "CONFIG_NOT_FOUND": "missing cfg",
+            "CONFIG_INSPECTED": "inspected",
+            "PROFILE_AVAILABLE": "profile",
+            "NO_PROFILE": "none",
+            "NOT_CHECKED": "not checked",
+            "PASS": "profile",
+            "WARN": "none",
+            "UNKNOWN": "not checked",
+            "NOT_APPLICABLE": "-",
+        }
+        settings = settings_map.get(cfg_state, settings_map.get(report.settings_state, "-"))
         print(f"{report.game[:39]:<40}{report.launcher:<11}"
               f"{report.readiness.replace('_', ' '):<22}{settings}")
     print("-" * 88)

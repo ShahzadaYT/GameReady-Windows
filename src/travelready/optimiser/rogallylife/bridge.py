@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    from ..profiles import ProfileStore
 
 from ...library import GameEntry
 from ..model import (
@@ -220,12 +223,30 @@ class SourceResolver:
     def __init__(self, cache: Optional[ProfileCache] = None,
                  *, target_device: str = TARGET_DEVICE,
                  mode: str = MODE_BALANCED,
-                 max_watts: Optional[int] = None) -> None:
+                 max_watts: Optional[int] = None,
+                 store: Optional[ProfileStore] = None) -> None:
         self.cache = cache if cache is not None else ProfileCache()
         self.target_device = target_device
         self.mode = mode
         self.max_watts = max_watts
+        self.store = store
         self._games: Optional[List[SourceGame]] = None
+        self._resolve_cache: Dict[Tuple, Resolution] = {}
+
+    def clear_resolve_cache(self) -> None:
+        """Clear cached resolution results."""
+        self._resolve_cache.clear()
+
+    @property
+    def effective_store(self) -> Optional[ProfileStore]:
+        """Return the assigned profile store, or load the default ProfileStore if none was provided."""
+        if self.store is not None:
+            return self.store
+        try:
+            from ..profiles import ProfileStore
+            return ProfileStore.load()
+        except Exception:
+            return None
 
     @property
     def games(self) -> List[SourceGame]:
@@ -244,14 +265,43 @@ class SourceResolver:
         Returns a :class:`Resolution` in every case — a miss is reported as
         ``no_profile``, never filled in from somewhere else.
         """
+        cache_key = (entry.name, self.target_device, getattr(entry, "launcher", ""),
+                     mode or self.mode, accept_review)
+        if cache_key in self._resolve_cache:
+            return self._resolve_cache[cache_key]
+
+        # 1. Local/bundled ProfileStore match wins over web cache
+        store = self.effective_store
+        if store is not None:
+            local_profile = store.find(entry.name, self.target_device, getattr(entry, "launcher", ""))
+            if local_profile is not None:
+                resolution = Resolution(
+                    entry_name=entry.name,
+                    profile=local_profile,
+                    status="matched",
+                    match=MatchResult(
+                        query=entry.name,
+                        matched_title=local_profile.game_name,
+                        confidence=1.0,
+                        reason=f"Profile store ({local_profile.source})",
+                        source_url=local_profile.source_url,
+                        device_family=local_profile.device,
+                    ),
+                )
+                self._resolve_cache[cache_key] = resolution
+                return resolution
+
+        # 2. Check cached source posts
         resolution = Resolution(entry_name=entry.name)
         pool = self.candidates()
         if not pool:
+            self._resolve_cache[cache_key] = resolution
             return resolution
 
         found = match(entry.name, pool,
                       prefer_family=family_for_device(self.target_device))
         if found is None:
+            self._resolve_cache[cache_key] = resolution
             return resolution
         resolution.match = found
 
@@ -260,11 +310,13 @@ class SourceResolver:
              if g.title == found.matched_title and g.source_url == found.source_url),
             None)
         if source_game is None:
+            self._resolve_cache[cache_key] = resolution
             return resolution
         resolution.source_game = source_game
 
         if not found.automatic and not accept_review:
             resolution.status = "review" if found.needs_review else "no_profile"
+            self._resolve_cache[cache_key] = resolution
             return resolution
 
         selection = select_profile(source_game, mode or self.mode,
@@ -272,10 +324,12 @@ class SourceResolver:
         resolution.selection = selection
         if selection.profile is None:
             resolution.status = "no_profiles_published"
+            self._resolve_cache[cache_key] = resolution
             return resolution
 
         resolution.profile = to_game_profile(source_game, selection, self.target_device)
         resolution.status = "matched" if resolution.profile else "no_profiles_published"
+        self._resolve_cache[cache_key] = resolution
         return resolution
 
     def resolve_all(self, entries: Sequence[GameEntry],

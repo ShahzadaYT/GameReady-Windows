@@ -214,6 +214,60 @@ def _query_system_model_registry() -> Optional[str]:
     return None
 
 
+def _query_processor_name() -> Optional[str]:
+    """Query CPU description string via winreg with environment fallback."""
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+        key_path = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            if val and isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception:
+        pass
+    return os.environ.get("PROCESSOR_IDENTIFIER")
+
+
+def detect_device_model(env: Optional[Environment] = None) -> Tuple[str, str]:
+    """Determine device model identifier and human description from environment.
+
+    Returns:
+        (device_id, device_label)
+        where device_id is one of:
+            - 'rog_ally_x' (RC72LA / RC73)
+            - 'rog_ally' (RC71L Z1 Extreme / Standard)
+            - 'unknown' (Generic PC or unverified hardware)
+    """
+    if env is None:
+        env = current(check_network=False)
+    if not env.rog_ally.available:
+        return ("unknown", "Windows PC (Generic)")
+
+    model = (env.rog_ally.detail or "").lower()
+    cpu = (_query_processor_name() or "").lower()
+
+    if "rc72" in model:
+        return ("rog_ally_x", "ROG Ally X (RC72LA)")
+    if "rc71" in model:
+        if "extreme" in cpu:
+            return ("rog_ally", "ROG Ally (RC71L Z1 Extreme)")
+        if "z1" in cpu:
+            return ("rog_ally", "ROG Ally (RC71L Z1 Standard)")
+        return ("rog_ally", "ROG Ally (RC71L)")
+    if "rc73" in model:
+        return ("rog_ally_x", "ROG Ally Variant (RC73)")
+    return ("rog_ally", f"ROG Ally ({env.rog_ally.detail})")
+
+
+def probe_device_context():
+    """Return the full G1 :class:`~travelready.hardware.DeviceContext` for this host."""
+    from .hardware import detect_device_context
+
+    return detect_device_context()
+
+
 def _probe_rog_ally() -> Capability:
     """Is this a ROG Ally? Fast registry query with PowerShell CIM fallback."""
     if not IS_WINDOWS:

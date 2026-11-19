@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from .vocab import CANONICAL_GAME_SETTINGS
+
 # --------------------------------------------------------------------------
 # safety classification
 # --------------------------------------------------------------------------
@@ -46,6 +48,31 @@ def is_auto_applicable(safety: str) -> bool:
 
 
 # --------------------------------------------------------------------------
+# settings configuration & inspection states
+# --------------------------------------------------------------------------
+
+PROFILE_AVAILABLE = "PROFILE_AVAILABLE"
+CONFIG_NOT_FOUND = "CONFIG_NOT_FOUND"
+CONFIG_UNSUPPORTED = "CONFIG_UNSUPPORTED"
+CONFIG_INSPECTED = "CONFIG_INSPECTED"
+CHANGES_AVAILABLE = "CHANGES_AVAILABLE"
+PREPARATION_COMPLETE = "PREPARATION_COMPLETE"
+NO_PROFILE = "NO_PROFILE"
+SETTINGS_NOT_CHECKED = "NOT_CHECKED"
+
+SETTINGS_STATES = (
+    PROFILE_AVAILABLE,
+    CONFIG_NOT_FOUND,
+    CONFIG_UNSUPPORTED,
+    CONFIG_INSPECTED,
+    CHANGES_AVAILABLE,
+    PREPARATION_COMPLETE,
+    NO_PROFILE,
+    SETTINGS_NOT_CHECKED,
+)
+
+
+# --------------------------------------------------------------------------
 # devices
 # --------------------------------------------------------------------------
 
@@ -75,14 +102,9 @@ CATEGORY_GAME = "game"
 CATEGORY_DEVICE = "device"
 
 #: Game settings TravelReady understands well enough to consider automating.
-#: A setting not named here can never be SAFE, whatever file it lives in.
-KNOWN_GAME_SETTINGS = (
-    "resolution", "resolution_width", "resolution_height", "display_mode",
-    "graphics_quality", "texture_quality", "shadow_quality", "effects_quality",
-    "anti_aliasing", "upscaling_mode", "fsr_mode", "fsr_sharpness",
-    "frame_rate_limit", "vsync", "view_distance", "post_processing",
-    "motion_blur", "ambient_occlusion", "reflection_quality",
-)
+#: Derived directly from :data:`travelready.optimiser.vocab.CANONICAL_GAME_SETTINGS`
+#: so there is a single source of truth.
+KNOWN_GAME_SETTINGS = tuple(CANONICAL_GAME_SETTINGS.keys())
 
 #: Device-wide settings. MANUAL in this release — TravelReady does not change
 #: TDP, fan curves, VRAM allocation, Armoury Crate, Adrenalin or Windows power
@@ -236,6 +258,8 @@ class ChangePlan:
     resolution: object = None
     generated_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    #: G4 three-mode RecommendationSet, kept separate from ROG Ally Life ``resolution``.
+    recommendation_set: Optional[object] = None
 
     def by_safety(self, safety: str) -> List[ProposedChange]:
         return [c for c in self.changes if c.safety == safety]
@@ -268,10 +292,26 @@ class ChangePlan:
         """Only SAFE, changed settings — the set an Apply may ever touch."""
         return [c for c in self.changes if c.auto_applicable]
 
+    @property
+    def config_state(self) -> str:
+        """Derived configuration readiness state of this plan."""
+        if self.profile is None and self.recommendation_set is None:
+            return NO_PROFILE
+        if not self.config_files:
+            if getattr(self, "_config_not_found", False):
+                return CONFIG_NOT_FOUND
+            return CONFIG_UNSUPPORTED
+        if self.applicable():
+            return CHANGES_AVAILABLE
+        if self.already_correct and not self.applicable():
+            return PREPARATION_COMPLETE
+        return CONFIG_INSPECTED
+
     def to_dict(self) -> dict:
         return {
             "game_name": self.game_name,
             "generated_at": self.generated_at,
+            "config_state": self.config_state,
             "profile": self.profile.to_dict() if self.profile else None,
             "changes": [c.to_dict() for c in self.changes],
             "config_files": list(self.config_files),
@@ -293,4 +333,9 @@ class ChangePlan:
                 }
                 if getattr(getattr(self.resolution, "selection", None), "profile", None)
                 else None),
+            "recommendation_set": (
+                self.recommendation_set.to_dict()
+                if callable(getattr(self.recommendation_set, "to_dict", None))
+                else None
+            ),
         }

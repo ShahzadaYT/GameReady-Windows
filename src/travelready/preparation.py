@@ -146,6 +146,7 @@ class PreparationReport:
     checks: List[Check] = field(default_factory=list)
     actions: List[str] = field(default_factory=list)
     settings_state: str = ""
+    config_state: str = ""
     profile_label: str = ""
     updated_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -178,6 +179,7 @@ class PreparationReport:
             "game": self.game, "key": self.key, "launcher": self.launcher,
             "state": self.state, "readiness": self.readiness,
             "settings_state": self.settings_state,
+            "config_state": self.config_state,
             "profile_label": self.profile_label,
             "updated_at": self.updated_at,
             "actions": list(self.actions),
@@ -192,6 +194,7 @@ class PreparationReport:
             state=str(data.get("state", DISCOVERED)),
             readiness=str(data.get("readiness", READINESS_UNKNOWN)),
             settings_state=str(data.get("settings_state", "")),
+            config_state=str(data.get("config_state", "")),
             profile_label=str(data.get("profile_label", "")),
             updated_at=str(data.get("updated_at", "")),
             actions=[str(a) for a in data.get("actions", [])],
@@ -391,30 +394,88 @@ def _settings_check(identity: GameIdentity, resolver, env: Environment) -> Check
                      "the recommendation cache has not been consulted",
                      LIVE_NETWORK_REQUIRED,
                      fix="Run 'travelready settings update' while you are online.")
-    cached = len(getattr(resolver.cache, "index", None).entries) if resolver.cache else 0
-    if not cached:
-        return Check("settings", "ROG Ally Life profile", UNKNOWN,
-                     "no recommendations have been downloaded yet",
-                     LIVE_NETWORK_REQUIRED,
-                     fix="Run 'travelready settings update' while you are online.")
     entry = identity.best_installation().entry if identity.installed else None
     if entry is None:
         return Check("settings", "ROG Ally Life profile", NOT_APPLICABLE,
                      "no installation to match", PURE_LOGIC)
+
     resolution = resolver.resolve(entry)
     if resolution.matched:
-        label = (resolution.selection.profile.label
-                 if resolution.selection and resolution.selection.profile else "")
+        label = ""
+        if resolution.selection and resolution.selection.profile:
+            label = resolution.selection.profile.label
+        elif resolution.profile:
+            label = resolution.profile.game_name
+        evidence = resolution.match.source_url if resolution.match else ""
         return Check("settings", "ROG Ally Life profile", PASS, label,
-                     PURE_LOGIC, evidence=resolution.match.source_url)
+                     PURE_LOGIC, evidence=evidence)
+
     if resolution.needs_review:
         return Check("settings", "ROG Ally Life profile", WARN,
                      f"a possible match needs review: "
                      f"'{resolution.match.matched_title}' "
                      f"({resolution.match.confidence:.2f})", PURE_LOGIC,
                      fix="Check the suggested match before using it.")
+
+    cached = len(getattr(resolver.cache, "index", None).entries) if getattr(resolver, "cache", None) else 0
+    if not cached:
+        return Check("settings", "ROG Ally Life profile", UNKNOWN,
+                     "no recommendations have been downloaded yet",
+                     LIVE_NETWORK_REQUIRED,
+                     fix="Run 'travelready settings update' while you are online.")
+
     return Check("settings", "ROG Ally Life profile", WARN,
                  "no recommendation published for this game", PURE_LOGIC)
+
+
+def _config_check(identity: GameIdentity, resolver, env: Environment) -> Check:
+    """Is this game's configuration supported, inspected and prepared?
+
+    Distinguished from profile discovery (_settings_check): finding a profile
+    does not mean the configuration was inspected or prepared. Unsupported
+    formats (REDengine JSON, XML, LSX, SJSON, binary data) remain advisory/manual.
+    Missing configuration files must never be reported as prepared.
+    """
+    if resolver is None:
+        return Check("configuration", "Configuration inspection", UNKNOWN,
+                     "settings resolver not available", LIVE_NETWORK_REQUIRED)
+    entry = identity.best_installation().entry if identity.installed else None
+    if entry is None:
+        return Check("configuration", "Configuration inspection", NOT_APPLICABLE,
+                     "no installation to inspect", PURE_LOGIC)
+
+    from .optimiser.diff import classify_settings_state
+    from .optimiser.model import (
+        CHANGES_AVAILABLE, CONFIG_NOT_FOUND, CONFIG_UNSUPPORTED,
+        NO_PROFILE, PREPARATION_COMPLETE, SETTINGS_NOT_CHECKED,
+    )
+    state, plan, detail = classify_settings_state(entry, resolver=resolver)
+
+    if state == NO_PROFILE:
+        return Check("configuration", "Configuration inspection", NOT_APPLICABLE,
+                     "no profile to compare against", PURE_LOGIC, evidence=state)
+    if state == CONFIG_UNSUPPORTED:
+        return Check("configuration", "Configuration inspection", WARN,
+                     detail or "configuration format is not supported for automated changes; profile is advisory only",
+                     PURE_LOGIC, evidence=state,
+                     fix="Apply recommended settings in-game.")
+    if state == CONFIG_NOT_FOUND:
+        return Check("configuration", "Configuration inspection", WARN,
+                     detail or "configuration file was not found on disk",
+                     PURE_LOGIC, evidence=state,
+                     fix="Launch the game once online so it creates its configuration file.")
+    if state == CHANGES_AVAILABLE:
+        count = len(plan.applicable()) if plan else 0
+        return Check("configuration", "Configuration inspection", WARN,
+                     f"{count} safe recommended setting(s) can be applied",
+                     PURE_LOGIC, evidence=state,
+                     fix="Apply recommended settings in TravelReady or adjust them in-game.")
+    if state == PREPARATION_COMPLETE:
+        return Check("configuration", "Configuration inspection", PASS,
+                     "configuration verified; all recommended settings are applied",
+                     PURE_LOGIC, evidence=state)
+    return Check("configuration", "Configuration inspection", WARN,
+                 detail or state, PURE_LOGIC, evidence=state)
 
 
 # --------------------------------------------------------------------------
@@ -490,12 +551,19 @@ def assess(identity: GameIdentity, *, env: Optional[Environment] = None,
         report.checks.append(_first_launch_check(installation))
         report.checks.append(_offline_support_check(installation))
     report.checks.append(_settings_check(identity, resolver, env))
+    report.checks.append(_config_check(identity, resolver, env))
 
     settings_check = report.check("settings")
+    config_check = report.check("configuration")
     if settings_check is not None:
-        report.settings_state = settings_check.outcome
         if settings_check.outcome == PASS:
             report.profile_label = settings_check.reason
+    if config_check is not None and config_check.outcome != NOT_APPLICABLE:
+        report.settings_state = config_check.outcome
+        report.config_state = config_check.evidence or ""
+    elif settings_check is not None:
+        report.settings_state = settings_check.outcome
+        report.config_state = getattr(config_check, "evidence", "") or ""
 
     report.state = _derive_state(report, installation)
     report.readiness = _derive_readiness(report)

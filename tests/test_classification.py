@@ -91,14 +91,18 @@ def test_launcher_program_directory_is_launcher_software():
     assert result.rule == "launcher-directory"
 
 
-def test_an_unrecognised_entry_defaults_to_game():
-    """Fail open here: excluding a real game is worse than listing an app."""
+def test_an_unrecognised_entry_defaults_to_unclassified():
+    """Unknown entries default to UNCLASSIFIED rather than GAME."""
+    from travelready.classification import PROBABLE_GAME, UNCLASSIFIED
     result = classify("Some Indie Title", exe_path=r"D:\Indie\indie.exe")
-    assert result.category == GAME
-    assert result.rule == "default"
+    assert result.state == UNCLASSIFIED
+    assert result.is_game is False
+    assert result.rule == "default-unclassified"
     # and a path that *is* a games folder is recognised positively
-    assert classify("Some Indie Title",
-                    exe_path=r"D:\Games\Indie\indie.exe").rule == "game-directory"
+    in_games = classify("Some Indie Title", exe_path=r"D:\Games\Indie\indie.exe")
+    assert in_games.rule == "game-directory"
+    assert in_games.state == PROBABLE_GAME
+    assert in_games.is_game is True
 
 
 def test_every_classification_carries_a_reason():

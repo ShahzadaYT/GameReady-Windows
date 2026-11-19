@@ -60,6 +60,18 @@ class Installation:
         return self.entry.exe_path
 
     @property
+    def version(self) -> str:
+        return self.entry.game_version
+
+    @property
+    def version_source(self) -> str:
+        return self.entry.version_source
+
+    @property
+    def package_full_name(self) -> str:
+        return self.entry.package_full_name
+
+    @property
     def launch_method(self) -> str:
         return effective_launch_method(self.entry)
 
@@ -186,7 +198,8 @@ def _canonical_title(entries: Sequence[GameEntry]) -> str:
 
 
 def build_identities(entries: Sequence[GameEntry],
-                     *, include_infrastructure: bool = False) -> List[GameIdentity]:
+                     *, include_infrastructure: bool = False,
+                     fold_dlc: bool = False) -> List[GameIdentity]:
     """Group a flat library into per-game identities.
 
     Grouping uses :func:`travelready.library.identity_key`, the conservative
@@ -225,7 +238,38 @@ def build_identities(entries: Sequence[GameEntry],
         for entry in group:
             identity.add_alias(entry.name)
         identities.append(identity)
-    return identities
+
+    return _fold_dlc_identities(identities) if fold_dlc else identities
+
+
+def _fold_dlc_identities(identities: List[GameIdentity]) -> List[GameIdentity]:
+    """Fold DLC/expansion/modkit cards under their parent GameIdentity when present."""
+    by_norm: Dict[str, GameIdentity] = {
+        fold(i.canonical_title): i for i in identities if fold(i.canonical_title)
+    }
+    absorbed: set[int] = set()
+    for ident in identities:
+        raw = ident.canonical_title.strip()
+        parent_candidate = ""
+        if ":" in raw:
+            parent_candidate = raw.split(":", 1)[0].strip()
+        else:
+            for suffix in (" redmod", " modkit", " dlc", " soundtrack", " artbook", " expansion"):
+                if raw.lower().endswith(suffix):
+                    parent_candidate = raw[: -len(suffix)].strip()
+                    break
+        if not parent_candidate:
+            continue
+        parent = by_norm.get(fold(parent_candidate))
+        if parent is None or parent is ident:
+            continue
+        parent.installations.extend(ident.installations)
+        parent.add_alias(ident.canonical_title)
+        for al in ident.aliases:
+            parent.add_alias(al)
+        absorbed.add(id(ident))
+
+    return [i for i in identities if id(i) not in absorbed]
 
 
 def find_identity(identities: Sequence[GameIdentity], name: str) -> Optional[GameIdentity]:

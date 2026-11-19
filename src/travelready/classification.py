@@ -28,10 +28,15 @@ excluded instead of wondering where their game went.
 
 from __future__ import annotations
 
+import json
+import os
 import re
 from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
 
+from .apppaths import data_file
 from .textnorm import fold, leaf, path_components
 
 GAME = "GAME"
@@ -43,6 +48,18 @@ UNKNOWN = "UNKNOWN"
 
 CATEGORIES = (GAME, APPLICATION, LAUNCHER, UTILITY, SYSTEM_COMPONENT, UNKNOWN)
 
+#: Four explicit product-level classification states (Stage D).
+VERIFIED_GAME = "VERIFIED_GAME"
+PROBABLE_GAME = "PROBABLE_GAME"
+UNCLASSIFIED = "UNCLASSIFIED"
+EXCLUDED = "EXCLUDED"
+CLASSIFICATION_STATES = (VERIFIED_GAME, PROBABLE_GAME, UNCLASSIFIED, EXCLUDED)
+
+#: Authoritative game-launcher sources whose manifests identify genuine games.
+AUTHORITATIVE_GAME_SOURCES = frozenset({
+    "steam", "epic", "gog", "ea", "ubisoft", "battlenet", "xbox", "manual",
+})
+
 #: Everything that is not a GAME is excluded from the library's game counts.
 NON_GAME = (APPLICATION, LAUNCHER, UTILITY, SYSTEM_COMPONENT)
 
@@ -50,7 +67,7 @@ NON_GAME = (APPLICATION, LAUNCHER, UTILITY, SYSTEM_COMPONENT)
 #: because they sit *inside* launcher directories.
 GAME_DIR_COMPONENTS = frozenset({
     "games", "steamapps", "common", "xboxgames", "gog games", "ea games",
-    "origin games", "epic games", "wow_retail_", "call of duty",
+    "origin games", "epic games", "rockstar games", "wow_retail_", "call of duty",
 })
 
 #: Directory components belonging to a launcher's own program files.
@@ -75,20 +92,29 @@ SYSTEM_NAMES = re.compile(
     r"snipping tool|sticky notes|quick assist|get started|copilot|recall.*|"
     r"click to do|cortana|maps|camera|voice recorder|sound recorder|"
     r"phone link|your phone|people|mail|calendar|to do|onedrive|edge|"
-    r"microsoft edge|office|outlook|teams|xbox game bar)$",
+    r"microsoft edge|office|outlook|teams|xbox game bar|command prompt|"
+    r"computer management|character map|common files)$",
     re.IGNORECASE)
 
 VENDOR_NAMES = re.compile(
     r"^(amd software.*|amd radeon.*|nvidia.*|geforce.*|realtek.*|intel.*|"
     r"armoury crate.*|myasus|asus.*|dolby.*|dts.*|logitech.*|razer.*|"
     r"corsair.*|steelseries.*|dotnet|\.net.*|microsoft visual c\+\+.*|"
-    r"directx.*|vulkan.*|java.*|python.*|node.*)$",
+    r"microsoft access.*|directx.*|vulkan.*|java.*|python.*|node.*)$",
     re.IGNORECASE)
 
 UTILITY_NAMES = re.compile(
     r"^(7-?zip|winrar|vlc|discord|spotify|obs studio|bitwarden|notepad\+\+|"
-    r"git|visual studio.*|vscode|chrome|firefox|brave|opera|zoom|slack)$",
+    r"git|visual studio.*|vscode|chrome|firefox|brave|opera|zoom|slack|"
+    r"3dmark|cinebench|furmark|unigine.*|blackmagic.*)$",
     re.IGNORECASE)
+
+#: Path components belonging to productivity, creative, or OS admin suites.
+NON_GAME_PATH_COMPONENTS = frozenset({
+    "windows", "system32", "syswow64", "common files", "microsoft office",
+    "blackmagic design", "windowsapps", "accessories", "administrative tools",
+    "system tools",
+})
 
 #: Executable names that are tooling rather than a game binary.
 TOOLING_EXE = re.compile(
@@ -117,10 +143,11 @@ class Classification:
     #: often that discovery stored the wrong executable. A bad executable
     #: makes a game unverifiable; it does not stop it being a game.
     warning: str = ""
+    state: str = UNCLASSIFIED
 
     @property
     def is_game(self) -> bool:
-        return self.category == GAME
+        return self.state in (VERIFIED_GAME, PROBABLE_GAME)
 
     def describe(self, name: str = "") -> str:
         head = f"{name}\n" if name else ""
@@ -135,28 +162,44 @@ def _has_component(components: Sequence[str], wanted) -> Optional[str]:
 
 
 def classify(name: str, *, exe_path: str = "", install_dir: str = "",
-             launcher: str = "", app_id: str = "") -> Classification:
+             launcher: str = "", app_id: str = "",
+             source: str = "", manual_state: str = "") -> Classification:
     """Classify one discovered entry. Ordered rules; first match wins."""
+    if manual_state in CLASSIFICATION_STATES:
+        if manual_state == VERIFIED_GAME:
+            return Classification(GAME, "Manually marked as a game by user.",
+                                  "manual-override", state=VERIFIED_GAME)
+        if manual_state == PROBABLE_GAME:
+            return Classification(GAME, "Manually marked as a probable game.",
+                                  "manual-override", state=PROBABLE_GAME)
+        if manual_state == EXCLUDED:
+            return Classification(APPLICATION, "Manually excluded from library.",
+                                  "manual-override", state=EXCLUDED)
+        return Classification(UNKNOWN, "Manually marked unclassified.",
+                              "manual-override", state=UNCLASSIFIED)
+
     title = str(name or "").strip()
     path = exe_path or install_dir or ""
     components = path_components(path)
     exe_leaf = leaf(exe_path)
+    src = str(source or "").strip().lower()
+    lnch = str(launcher or "").strip().lower()
 
     # 1. The name says it outright.
     if LAUNCHER_NAMES.match(title):
         return Classification(LAUNCHER, f"'{title}' is a game launcher, not a game.",
-                              "launcher-name")
+                              "launcher-name", state=EXCLUDED)
     if SYSTEM_NAMES.match(title):
         return Classification(SYSTEM_COMPONENT,
                               f"'{title}' is a Windows system application.",
-                              "system-name")
+                              "system-name", state=EXCLUDED)
     if VENDOR_NAMES.match(title):
         return Classification(APPLICATION,
                               f"'{title}' is known system or vendor software.",
-                              "vendor-name")
+                              "vendor-name", state=EXCLUDED)
     if UTILITY_NAMES.match(title):
-        return Classification(UTILITY, f"'{title}' is a desktop utility.",
-                              "utility-name")
+        return Classification(UTILITY, f"'{title}' is a desktop utility or benchmark.",
+                              "utility-name", state=EXCLUDED)
 
     # 2. A positive game signal outranks everything about the directory it is
     #    inside — Ubisoft games live under 'Ubisoft Game Launcher\games\'.
@@ -174,10 +217,15 @@ def classify(name: str, *, exe_path: str = "", install_dir: str = "",
             UTILITY,
             f"the executable sits in a '{support}' support folder, so it is a "
             f"redistributable or installer rather than a game.",
-            "support-directory")
+            "support-directory", state=EXCLUDED)
 
     tooling = bool(exe_leaf) and bool(TOOLING_EXE.search(exe_leaf)) \
         and not _is_prelauncher(exe_leaf)
+
+    authoritative_launcher = (
+        src in AUTHORITATIVE_GAME_SOURCES
+        or (lnch in AUTHORITATIVE_GAME_SOURCES and src != "shortcut")
+    )
 
     if game_component:
         warning = ""
@@ -185,16 +233,17 @@ def classify(name: str, *, exe_path: str = "", install_dir: str = "",
             warning = (f"the recorded executable '{exe_leaf}' looks like a "
                        f"redistributable or installer, not the game. Re-scan so "
                        f"TravelReady can find the real one.")
+        state = VERIFIED_GAME if authoritative_launcher else PROBABLE_GAME
         return Classification(
             GAME,
             f"installed under a '{game_component}' folder, where games live.",
-            "game-directory", warning)
+            "game-directory", warning, state=state)
 
     if tooling:
         return Classification(
             UTILITY,
             f"'{exe_leaf}' is an installer, updater or redistributable.",
-            "tooling-executable")
+            "tooling-executable", state=EXCLUDED)
 
     # 4. Only now does a launcher's own directory mean launcher software.
     launcher_component = _has_component(components, LAUNCHER_DIR_COMPONENTS)
@@ -203,7 +252,7 @@ def classify(name: str, *, exe_path: str = "", install_dir: str = "",
             LAUNCHER,
             f"sits directly in the '{launcher_component}' program folder rather "
             f"than in its games folder.",
-            "launcher-directory")
+            "launcher-directory", state=EXCLUDED)
 
     # 5. Store apps are filtered by their package identity.
     if app_id:
@@ -214,13 +263,37 @@ def classify(name: str, *, exe_path: str = "", install_dir: str = "",
                 SYSTEM_COMPONENT,
                 f"the Store package '{app_id.split('!')[0]}' is a system or "
                 f"utility app, not a game.",
-                "store-package")
+                "store-package", state=EXCLUDED)
+        return Classification(
+            GAME,
+            f"verified Store/Xbox game package '{app_id.split('!')[0]}'.",
+            "store-game-package", state=VERIFIED_GAME)
+
+    # 6. Authoritative launcher manifests (Steam ACF, Epic manifest, GOG, EA, Ubisoft, Battle.net)
+    if authoritative_launcher and lnch != "other":
+        return Classification(
+            GAME,
+            f"discovered via authoritative '{lnch or src}' launcher metadata.",
+            "authoritative-launcher", state=VERIFIED_GAME)
+
+    # 7. Known non-game Windows / productivity / creative suite directories.
+    non_game_dir = _has_component(components, NON_GAME_PATH_COMPONENTS)
+    if non_game_dir:
+        return Classification(
+            APPLICATION,
+            f"installed under '{non_game_dir}', which hosts system or productivity software.",
+            "non-game-directory", state=EXCLUDED)
 
     if not title:
-        return Classification(UNKNOWN, "no name was recorded.", "no-name")
+        return Classification(UNKNOWN, "no name was recorded.", "no-name", state=UNCLASSIFIED)
 
-    return Classification(GAME, "no rule identified it as anything else.",
-                          "default")
+    # 8. Unknown applications / generic Start Menu shortcuts default to UNCLASSIFIED, never GAME.
+    return Classification(
+        UNKNOWN,
+        "no authoritative launcher manifest or game directory matched.",
+        "default-unclassified",
+        state=UNCLASSIFIED,
+    )
 
 
 def _is_prelauncher(exe_leaf: str) -> bool:
@@ -232,18 +305,81 @@ def _is_prelauncher(exe_leaf: str) -> bool:
         not re.search(r"(unins|setup|install|updater|patch)", exe_leaf, re.IGNORECASE)
 
 
-def classify_entry(entry) -> Classification:
+class ManualClassificationStore:
+    """Persistent user overrides for game/non-game classification."""
+
+    def __init__(self, overrides: Optional[Dict[str, str]] = None,
+                 path: Optional[Path] = None) -> None:
+        self.overrides: Dict[str, str] = dict(overrides or {})
+        self.path = path
+
+    @staticmethod
+    def key_for(entry) -> str:
+        name = fold(getattr(entry, "name", "") or "")
+        launcher = str(getattr(entry, "launcher", "") or "").strip().lower()
+        return f"{launcher}::{name}"
+
+    @classmethod
+    def load(cls, path: Optional[Path] = None) -> "ManualClassificationStore":
+        target = path or data_file("classifications.json")
+        if not target.is_file():
+            return cls({}, target)
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                clean = {
+                    str(k): str(v)
+                    for k, v in raw.items()
+                    if str(v) in CLASSIFICATION_STATES
+                }
+                return cls(clean, target)
+        except Exception:
+            pass
+        return cls({}, target)
+
+    def save(self, path: Optional[Path] = None) -> Path:
+        target = path or self.path or data_file("classifications.json")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.overrides, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, target)
+        return target
+
+    def get_state(self, entry) -> str:
+        return self.overrides.get(self.key_for(entry), "")
+
+    def set_state(self, entry, state: str) -> None:
+        if state not in CLASSIFICATION_STATES:
+            raise ValueError(f"Invalid classification state: {state}")
+        self.overrides[self.key_for(entry)] = state
+        self.save()
+
+    def clear_state(self, entry) -> None:
+        k = self.key_for(entry)
+        if k in self.overrides:
+            del self.overrides[k]
+            self.save()
+
+
+def classify_entry(entry, manual_store: Optional[ManualClassificationStore] = None) -> Classification:
     """Classify a :class:`~travelready.library.GameEntry`."""
     app_id = ""
     target = getattr(entry, "launch_target", "") or ""
     if target.lower().startswith("shell:appsfolder\\"):
         app_id = target.split("\\", 1)[1]
+    manual_state = getattr(entry, "manual_classification", "") or ""
+    if not manual_state and manual_store is not None:
+        manual_state = manual_store.get_state(entry)
+    elif not manual_state and manual_store is None:
+        manual_state = ManualClassificationStore.load().get_state(entry)
     return classify(
         getattr(entry, "name", ""),
         exe_path=getattr(entry, "exe_path", "") or "",
         install_dir=getattr(entry, "install_dir", "") or "",
         launcher=getattr(entry, "launcher", "") or "",
         app_id=app_id or getattr(entry, "app_user_model_id", "") or "",
+        source=getattr(entry, "source", "") or "",
+        manual_state=manual_state,
     )
 
 

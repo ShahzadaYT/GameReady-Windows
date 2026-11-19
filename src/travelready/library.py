@@ -136,6 +136,10 @@ class GameEntry:
     package_family_name: str = ""
     alt_processes: List[str] = field(default_factory=list)
     verification: str = VERIFY_AUTO
+    # --- G1 game version & package identity -------------------------------
+    game_version: str = ""
+    version_source: str = ""
+    package_full_name: str = ""
 
     def __post_init__(self) -> None:
         self.launcher = normalize_launcher(self.launcher or self.source)

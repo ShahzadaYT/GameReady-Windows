@@ -12,7 +12,10 @@ a = Analysis(
     ["run.py"],
     pathex=["src"],
     binaries=[],
-    datas=[("src/travelready/optimiser/data/profiles", "travelready/optimiser/data/profiles")],
+    datas=[
+        ("src/travelready/optimiser/data/profiles", "travelready/optimiser/data/profiles"),
+        ("src/travelready/optimiser/data/kb", "travelready/optimiser/data/kb"),
+    ],
     hiddenimports=["tkinter", "tkinter.ttk", "tkinter.filedialog", "tkinter.messagebox"],
     hookspath=[],
     runtime_hooks=[],

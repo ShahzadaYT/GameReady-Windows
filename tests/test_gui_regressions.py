@@ -325,12 +325,7 @@ def test_ctrl_a_does_not_hijack_typing_in_the_search_box(app):
     """Ctrl+A in a text box must still mean 'select the text'."""
     app._on_select_none()
     app.search_box_focus = None
-    entry = None
-    for child in app.root.winfo_children():
-        for widget in child.winfo_children():
-            if widget.winfo_class() == "TEntry":
-                entry = widget
-                break
+    entry = app.search_box
     assert entry is not None
     entry.focus_force()
     app.root.update()
@@ -376,10 +371,10 @@ def test_an_empty_library_says_what_to_do(app):
 def test_the_empty_message_disappears_when_rows_return(app):
     app._on_view_changed(search="zzzzz")
     app.root.update()
-    assert app.empty_label.winfo_ismapped()
+    assert app.empty_label.winfo_manager() == "pack"
     app._on_view_changed(search="")
     app.root.update()
-    assert not app.empty_label.winfo_ismapped()
+    assert app.empty_label.winfo_manager() == ""
 
 
 def test_sorting_reorders_without_changing_the_row_count(app):

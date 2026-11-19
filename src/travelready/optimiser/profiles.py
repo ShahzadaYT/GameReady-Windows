@@ -63,6 +63,13 @@ def user_profile_dir() -> Path:
     return data_subdir("profiles")
 
 
+def load_knowledge_base():
+    """Load the bundled offline G2 KnowledgeBase without altering ProfileStore."""
+    from .kb import KnowledgeBase
+
+    return KnowledgeBase.load()
+
+
 # --------------------------------------------------------------------------
 # validation
 # --------------------------------------------------------------------------
