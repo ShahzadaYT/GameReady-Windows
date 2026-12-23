@@ -167,8 +167,11 @@ def test_targets_and_text_at_both_scalings(scaling):
     try:
         assert BODY[1] >= 12
         # less than 720: a real window loses height to the title bar and taskbar
+        # maxsize: without it a screen smaller than this (CI's) shrinks the window
+        root.maxsize(px(root, 1280), px(root, 720))
         root.geometry(f"{px(root, 1280)}x{px(root, 650)}+0+0")
         root.update()
+        assert (root.winfo_width(), root.winfo_height()) == (px(root, 1280), px(root, 650))
         for screen in ("trip", "games", "settings", "game"):
             app.show(screen, "g0")
             root.update()
