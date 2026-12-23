@@ -69,6 +69,12 @@ force parameter. Cleanup only ever touches the tree TravelReady started or
 positively identified as the game, and it never kills a process to make a
 settings write possible: if the game or launcher is running, you close it.
 
+A process is identified by its PID, image name and start time, never by its
+PID alone: Windows reuses PIDs, so after a game exits an unrelated program can
+take its number. A child counts only if it started after its parent. Every
+target's identity is checked again immediately before it is closed, and a PID
+that now belongs to another program is reported and left alone.
+
 ## Launch targets are data, not commands
 
 A launch target (`steam://…`, `link2ea://…`, `shell:AppsFolder\<AppID>`, a
