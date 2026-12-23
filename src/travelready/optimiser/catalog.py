@@ -18,6 +18,7 @@ import json
 import os
 import re
 import time
+import urllib.error
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -39,6 +40,7 @@ from .sources.adapters import (
     _parse_int, _parse_kv_settings, _strip_html_lines, default_json_fetcher,
 )
 from .sources.aggregator import source_cache_dir
+from .sources.identity_resolver import _lookup_steam_appid_online
 
 GAMES_DIR = resource_dir() / "optimiser" / "data" / "games"
 
@@ -78,6 +80,13 @@ _PATH_ROOTS = {"%LOCALAPPDATA%": "LOCALAPPDATA", "%APPDATA%": "APPDATA",
 
 ESTIMATE = "Estimate, not tested on this game"
 _CACHE_DAYS = 7
+#: Heavier is higher. Settings named here may not rise as the preset gets lighter.
+_WEIGHT = {"off": 0, "very_low": 1, "low": 2, "medium": 3, "high": 4, "very_high": 5,
+           "ultra": 6, "epic": 6, "max": 7}
+#: For upscaling "off" means native resolution, the heaviest of all.
+_UPSCALING_WEIGHT = {"ultra_performance": 1, "performance": 2, "balanced": 3, "quality": 4,
+                     "ultra_quality": 5, "off": 6}
+_UPSCALERS = ("upscaling_mode", "fsr_mode")
 _STEAM_ID = re.compile(r"steam://(?:rungameid|run)/(\d+)|Steam AppID (\d+)", re.I)
 
 
@@ -262,6 +271,16 @@ def _path_problems(path: str) -> List[str]:
 # Deck Verified (fetched at run time and cached; none of it is shipped)
 # --------------------------------------------------------------------------
 
+def _stated_fps(data: dict) -> Optional[int]:
+    """The lower of the cap and the rate reached; ``None`` when neither is stated."""
+    target = str(data.get("target_framerate") or "").strip()
+    reached = _parse_int(target)
+    if reached and target.startswith("<"):
+        reached -= 1
+    stated = [n for n in (_parse_int(data.get("frame_limit")), reached) if n]
+    return min(stated, default=None)
+
+
 def parse_reports(payload) -> List[Report]:
     """Reports that name a recognised device and at least one known setting."""
     out: List[Report] = []
@@ -275,9 +294,52 @@ def parse_reports(payload) -> List[Report]:
                     for k, v in _parse_kv_settings(lines)[0].items()
                     if k in KNOWN_GAME_SETTINGS}
         if chip and settings:
-            fps = _parse_int(data.get("frame_limit")) or _parse_int(data.get("target_framerate"))
-            out.append(Report(chip, device, settings, fps, str(item.get("html_url") or "")))
+            out.append(Report(chip, device, settings, _stated_fps(data),
+                              str(item.get("html_url") or "")))
     return out
+
+
+_network_down = False
+
+
+def retry_network() -> None:
+    """Try the services again. Call at the start of a new run over the library."""
+    global _network_down
+    _network_down = False
+
+
+def _get(fetcher, url: str, timeout: float = 6.0):
+    """One request. "Not found" is an answer; any other failure ends requests for this run."""
+    global _network_down
+    if _network_down:
+        raise OSError("not trying again in this run")
+    try:
+        return fetcher(url, timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return {}
+        _network_down = True
+        raise
+    except Exception:
+        _network_down = True
+        raise
+
+
+def _cached(path: Path):
+    """``(contents, fresh)``; ``(None, False)`` when there is no usable cache."""
+    try:
+        return (json.loads(path.read_text(encoding="utf-8")),
+                time.time() - path.stat().st_mtime < _CACHE_DAYS * 86400)
+    except (OSError, ValueError):
+        return None, False
+
+
+def _store(path: Path, contents) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, json.dumps(contents))
+    except OSError:
+        pass
 
 
 def fetch_reports(appid: str, *, fetcher=default_json_fetcher,
@@ -286,23 +348,39 @@ def fetch_reports(appid: str, *, fetcher=default_json_fetcher,
     if not appid.isdigit():
         return []
     cache = Path(cache_dir or source_cache_dir()) / f"deck-{appid}.json"
-    try:
-        payload, age = (json.loads(cache.read_text(encoding="utf-8")),
-                        time.time() - cache.stat().st_mtime)
-    except (OSError, ValueError):
-        payload, age = None, None
-    if online and (age is None or age > _CACHE_DAYS * 86400):
+    payload, fresh = _cached(cache)
+    if online and not fresh:
         url = f"https://deckverified.games/deck-verified/api/v1/game_details?appid={appid}"
         try:
-            payload = fetcher(url, 6.0)
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(cache, json.dumps(payload))
+            payload = _get(fetcher, url)
+            _store(cache, payload)
         except Exception:      # any network or parse failure: keep what we had
             pass
     try:
         return parse_reports(payload)
     except (AttributeError, TypeError):
         return []
+
+
+def lookup_appid(title: str, *, fetcher=default_json_fetcher,
+                 cache_dir: Optional[Path] = None, online: bool = True) -> str:
+    """The Steam ID of the game with exactly this title, or ``''``. Sends only the title."""
+    key = squash(title)
+    if not key:
+        return ""
+    cache = Path(cache_dir or source_cache_dir()) / "steam-ids.json"
+    known, _ = _cached(cache)
+    known = known if isinstance(known, dict) else {}
+    appid, asked = known.get(key, ["", 0])
+    if appid or time.time() - asked < _CACHE_DAYS * 86400 or not online or _network_down:
+        return appid
+    found, _ = _lookup_steam_appid_online(
+        title.replace("\u2122", "").replace("\u00ae", ""), exact=True,
+        fetcher=lambda url, timeout: _get(fetcher, url, timeout))
+    if not _network_down:          # a failure is not "no such game"
+        known[key] = [found, time.time()]
+        _store(cache, known)
+    return found
 
 
 # --------------------------------------------------------------------------
@@ -329,16 +407,46 @@ def _estimate(preset: str, gpu_memory_gb: Optional[float]) -> Dict[str, str]:
     }
 
 
-def _best_report(reports: List[Report], chip: str, fps: int) -> Optional[Report]:
-    """The report from ``chip`` whose frame rate is nearest."""
-    return min((r for r in reports if r.chip == chip), default=None,
-               key=lambda r: abs((r.target_fps or 0) - fps))
+def _best_report(reports: List[Report], chip: str, fps: int, preset: str) -> Optional[Report]:
+    """The report from ``chip`` that reached ``fps``, nearest first.
+
+    One that states no frame rate comes last and never serves Performance.
+    """
+    usable = [r for r in reports if r.chip == chip and (
+        r.target_fps >= fps if r.target_fps else preset != "performance")]
+    return min(usable, default=None,
+               key=lambda r: (r.target_fps is None, abs((r.target_fps or 0) - fps)))
+
+
+def _weight(setting: str, value: str) -> Optional[int]:
+    return (_UPSCALING_WEIGHT if setting in _UPSCALERS else _WEIGHT).get(value)
+
+
+def _choose(presets: dict, reports: List[Report], chip: str, preset: str, fps: str,
+            gpu_memory_gb: Optional[float]):
+    """``(settings, bundled preset, report, its chip)`` for one preset.
+
+    This chip's own source first, then each weaker one: a slower chip's
+    settings are a safe floor, a faster one's are not.
+    """
+    for source in CHIPS[:CHIPS.index(chip) + 1][::-1] if chip else ():
+        bundled = presets.get(source, {}).get(preset)
+        if bundled:
+            # A borrowed preset's frame cap belongs to the other machine's screen.
+            cap = fps if source != chip else str(min(bundled["target_fps"], int(fps)))
+            return {**bundled["settings"], "frame_rate_limit": cap}, bundled, None, source
+        report = _best_report(reports, source, int(fps), preset)
+        if report:
+            settings = dict(report.settings)
+            settings.pop("resolution", None)
+            return settings, None, report, source
+    return _estimate(preset, gpu_memory_gb), None, None, chip
 
 
 def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
             reports: Optional[List[Report]] = None, games_dir: Optional[Path] = None,
             refresh_hz: Optional[int] = None, gpu_memory_gb: Optional[float] = None,
-            cpu: str = "", online: bool = True) -> Preview:
+            cpu: str = "", online: bool = True, fetcher=default_json_fetcher) -> Preview:
     """What ``preset`` would do to ``entry``. Writes nothing to any game."""
     if preset not in PRESETS:
         raise ValueError(f"Unknown preset '{preset}'.")
@@ -357,46 +465,52 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
     chip = chip_class(device, cpu)
     offered = keys.get("frame_rate_limit", {}).get("values")
     fps = _frame_cap(preset, device, refresh_hz, offered)
+    presets = (game or {}).get("presets", {})
+
+    if chip and reports is None and not presets.get(chip, {}).get(preset):
+        # Another store's copy has no Steam ID of its own.
+        appid = (_appid(entry) or (game or {}).get("store_ids", {}).get("steam")
+                 or lookup_appid(entry.name, fetcher=fetcher, online=online))
+        reports = fetch_reports(appid, fetcher=fetcher, online=online)
+
+    # Heaviest preset first, so that each lighter one can be held to it.
+    ceiling: Dict[str, str] = {}
+    for name in PRESETS[PRESETS.index(preset):][::-1]:
+        cap = _frame_cap(name, device, refresh_hz, offered)
+        settings, bundled, report, source_chip = _choose(
+            presets, reports or [], chip, name, cap, gpu_memory_gb)
+        held = []
+        for setting, value in settings.items():
+            limit = ceiling.get(setting)
+            mine = _weight(setting, value)
+            if not bundled and limit and mine is not None and mine > _weight(setting, limit):
+                settings[setting] = limit
+                held.append(setting)
+        ceiling.update({k: v for k, v in settings.items() if _weight(k, v) is not None})
 
     result = Preview(entry.name, preset, device, ESTIMATE)
-    # This chip's own source first, then each weaker one: a slower chip's
-    # settings are a safe floor, a faster one's are not.
-    bundled = report = None
-    source_chip = ""
-    for source_chip in CHIPS[:CHIPS.index(chip) + 1][::-1] if chip else ():
-        bundled = (game or {}).get("presets", {}).get(source_chip, {}).get(preset)
-        if bundled:
-            break
-        if reports is None:
-            reports = fetch_reports(_appid(entry), online=online)
-        report = _best_report(reports, source_chip, int(fps))
-        if report:
-            break
-
     if bundled:
-        # A borrowed preset's frame cap belongs to the other machine's screen.
-        cap = fps if source_chip != chip else str(min(bundled["target_fps"], int(fps)))
-        settings = {**bundled["settings"], "frame_rate_limit": cap}
         result.source = f"Tested on {bundled['tested_on']}, {bundled['verified']}"
         result.source_url = bundled["source_url"]
+    elif report:
+        stated = f"{report.target_fps} fps" if report.target_fps else "frame rate not stated"
+        result.source = f"Deck Verified report ({report.device}, {stated}), deckverified.games"
+        result.source_url = report.url
     else:
-        if report:
-            settings = dict(report.settings)
-            settings.pop("resolution", None)
-            result.source = f"Deck Verified report ({report.device}), deckverified.games"
-            result.source_url = report.url
-        else:
-            settings = _estimate(preset, gpu_memory_gb)
-            result.notes.append("Also in the game's menu: ray tracing, film grain and "
-                                "chromatic aberration off.")
+        result.notes.append("Also in the game's menu: ray tracing, film grain and "
+                            "chromatic aberration off.")
+    if (bundled or report) and source_chip != chip:
+        result.source += ". Tested on a slower chip"
+    if held:
+        result.notes.append(f"Held down so a lighter preset is never heavier than a faster one: "
+                            f"{', '.join(held)}.")
+    if not bundled:
         width, height = ("1280", "720") if chip == "low" else ("1920", "1080")
         if "resolution_width" in keys and "resolution_height" in keys:
             settings.update(resolution_width=width, resolution_height=height)
         else:
             settings["resolution"] = f"{width}x{height}"
         settings["frame_rate_limit"] = fps
-    if (bundled or report) and source_chip != chip:
-        result.source += ". Tested on a slower chip"
 
     path = expand_path(config.get("path", "")) if keys else ""
     document = None
@@ -487,18 +601,21 @@ def _plan(entry: GameEntry, result: Preview) -> ChangePlan:
 
 def undo(entry: GameEntry, *, games_dir: Optional[Path] = None, table=None,
          backup_dir: Optional[Path] = None, log_path: Optional[Path] = None):
-    """Put back the newest backup that differs from the file as it is now."""
+    """Go back one change. A used backup leaves the list, so undo never steps forward."""
     path = expand_path((find_game(entry, games_dir) or {}).get("config", {}).get("path", ""))
     same = os.path.normcase(path)
     current = tx.file_hash(path) if os.path.isfile(path) else ""
-    # shortcut: a third undo after two returns to the newer state; a history
-    # picker (tx.list_backups) is the upgrade.
-    backup = next((b for b in tx.list_backups(backup_dir)
-                   if path and os.path.normcase(b.original_path) == same
-                   and b.sha256 != current), None)
-    if backup is None:
+    ours = [b for b in tx.list_backups(backup_dir)
+            if path and os.path.normcase(b.original_path) == same]
+    # Newest first. Ones equal to the file (a write that was rolled back) change nothing.
+    at = next((i for i, b in enumerate(ours) if b.sha256 != current), None)
+    if at is None:
         raise tx.TransactionError(f"There is nothing to undo for '{entry.name}'.")
     problems = tx.check_preconditions(entry, table, path)
     if problems:
         raise tx.TransactionError(" ".join(problems))
-    return tx.restore_game_settings(backup, log_path)
+    record = tx.restore_game_settings(ours[at], log_path)
+    for used in ours[:at + 1]:
+        saved = Path(used.backup_path).parent / "backup.json"
+        saved.replace(saved.with_name("undone.json"))      # the copy itself is kept
+    return record
