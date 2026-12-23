@@ -266,3 +266,27 @@ def test_dlc_folding_and_new_schemas_and_gamepad_and_batch_sync(tmp_path):
     assert "RB" in gp.poll_pressed()
     assert gp.poll_pressed() == set()
 
+
+def test_device_and_sync_settings_are_reachable_from_the_shell(tmp_path, monkeypatch):
+    """The device choice and the sync permission live in the Settings dialog."""
+    root, gui = _make_overhaul_gui(tmp_path, monkeypatch)
+
+    def walk(widget):
+        for child in widget.winfo_children():
+            yield child
+            yield from walk(child)
+
+    def labelled(widget, text):
+        try:
+            return str(widget.cget("text")) == text
+        except tk.TclError:
+            return False
+
+    try:
+        button = next(w for w in walk(gui.shell.settings_view) if labelled(w, "Device & Sync"))
+        button.invoke()
+        dialog = next(w for w in root.winfo_children() if isinstance(w, tk.Toplevel)
+                      and w.title() == "Settings")
+        assert any(labelled(w, "This device") for w in walk(dialog))
+    finally:
+        root.destroy()
