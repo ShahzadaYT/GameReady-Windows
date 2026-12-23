@@ -32,6 +32,7 @@ def test_capability_is_truthy_only_when_available():
 
 
 def test_detect_off_windows_is_honest_rather_than_failing(monkeypatch):
+    # Simulate the non-Windows host so this runs on the Windows CI job too.
     monkeypatch.setattr(env_mod, "IS_WINDOWS", False)
     env = env_mod.detect(check_network=False)
     assert not env.windows

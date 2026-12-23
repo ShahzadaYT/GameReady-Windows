@@ -21,6 +21,7 @@ done with what was found*.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence
 
@@ -34,6 +35,14 @@ PARTIAL = "PARTIAL"
 NONE = "NONE"
 UNKNOWN = "UNKNOWN"
 LEVELS = (FULL, PARTIAL, NONE, UNKNOWN)
+
+#: How long a launcher-presence answer is reused, in seconds. Readiness asks
+#: once per game, and on Windows the Xbox answer costs a PowerShell process.
+PRESENCE_TTL = 60.0
+
+#: The clock presence answers are timed by. A module attribute so tests can
+#: replace it without freezing ``time.monotonic`` for the whole process.
+_clock = time.monotonic
 
 
 @dataclass(frozen=True)
@@ -127,16 +136,36 @@ class LauncherAdapter:
     def launcher_running(self, table) -> bool:
         return any(table.pids_by_name(name) for name in self.launcher_processes)
 
-    def launcher_installed(self, table=None) -> Optional[bool]:
-        """``True``/``False``, or ``None`` when it cannot be determined here."""
+    #: ``(answer, _clock() when detected)``, or ``None`` before the first.
+    _presence: Optional[tuple] = None
+
+    def launcher_installed(self, table=None, *, refresh: bool = False) -> Optional[bool]:
+        """``True``/``False``, or ``None`` when it cannot be determined here.
+
+        Whether a launcher is installed is a fact about the machine, not about
+        a game, but readiness asks once per game. Detecting it every time ran
+        ``Get-StartApps`` for every Xbox game in the library, so the answer is
+        reused for :data:`PRESENCE_TTL` seconds. Views that exist to report
+        what is installed pass ``refresh=True``.
+        """
         from .environment import current
 
         if not current(check_network=False).windows:
             return None
-        return self._detect_installed()
+        now = _clock()
+        cached = self._presence
+        if not refresh and cached is not None and now - cached[1] < PRESENCE_TTL:
+            return cached[0]
+        self._forget_detection()
+        present = self._detect_installed()
+        self._presence = (present, now)
+        return present
 
     def _detect_installed(self) -> Optional[bool]:
         return None
+
+    def _forget_detection(self) -> None:
+        """Drop whatever ``_detect_installed`` itself remembers."""
 
     def is_authenticated(self, entry: GameEntry) -> Optional[bool]:
         """``None`` means *cannot determine*, which is not the same as ``False``.
@@ -210,13 +239,17 @@ class XboxAdapter(LauncherAdapter):
     infrastructure_processes = ("xboxpcapp.exe", "gamingservices.exe",
                                 "gamelaunchhelper.exe", "gamebar.exe")
 
-    _installed_cache: Optional[Tuple[float, Optional[bool]]] = None
+    _installed_cache: Optional[tuple] = None
     _installed_cache_ttl: float = 15.0
+
+    def _forget_detection(self) -> None:
+        XboxAdapter._installed_cache = None
 
     @classmethod
     def invalidate_installed_cache(cls) -> None:
-        """Invalidate the in-memory detection cache and underlying discovery cache."""
+        """Forget the detection answer and the discovery cache behind it."""
         cls._installed_cache = None
+        ADAPTERS["xbox"]._presence = None
         try:
             from .discovery import clear_start_apps_cache
             clear_start_apps_cache()
@@ -237,24 +270,19 @@ class XboxAdapter(LauncherAdapter):
         )
 
     def _detect_installed(self) -> Optional[bool]:
-        import time
+        from .discovery import start_apps_probe
 
-        now = time.monotonic()
-        if XboxAdapter._installed_cache is not None:
-            cached_time, cached_val = XboxAdapter._installed_cache
-            if (now - cached_time) < XboxAdapter._installed_cache_ttl:
-                return cached_val
-
-        from .discovery import get_start_apps, is_start_apps_healthy
-
-        apps = get_start_apps()
-        if not is_start_apps_healthy():
-            # PowerShell failed or timed out: cannot determine installation state conservatively
+        cached = XboxAdapter._installed_cache
+        if cached is not None and _clock() - cached[0] < self._installed_cache_ttl:
+            return cached[1]
+        apps = start_apps_probe()
+        # A probe that timed out or failed is "cannot determine", not "not
+        # installed". Nothing is remembered here; launcher_installed keeps the
+        # None for PRESENCE_TTL, since repeating it per game can cost 60 s each.
+        if apps is None:
             return None
-
-        res = bool(apps)
-        XboxAdapter._installed_cache = (now, res)
-        return res
+        XboxAdapter._installed_cache = (_clock(), bool(apps))
+        return bool(apps)
 
     def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
         return ("Launch the game once while online so Xbox refreshes its licence. "
@@ -435,6 +463,17 @@ ADAPTERS: Dict[str, LauncherAdapter] = {
         UbisoftAdapter(), GOGAdapter(), BattleNetAdapter(), LauncherAdapter(),
     )
 }
+
+
+def forget_presence() -> None:
+    """Drop every cached launcher-presence answer.
+
+    A scan is when a launcher installed or removed since the last check should
+    show up, so the readiness pass after it detects once more rather than
+    reusing an answer from before the scan.
+    """
+    for adapter in ADAPTERS.values():
+        adapter._presence = None
 
 
 def adapter_for(launcher: str) -> LauncherAdapter:

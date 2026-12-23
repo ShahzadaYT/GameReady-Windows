@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
-from typing import Callable, Dict, Sequence
+from typing import Callable, Dict, Optional, Sequence
 
 from ..theme import FONT_FAMILY, THEME, make_button, make_card
 
@@ -30,6 +30,7 @@ class SettingsView(tk.Frame):
         on_restore_backup: Callable[[str], None],
         on_open_doctor: Callable[[], None],
         on_open_classification: Callable[[], None],
+        on_open_settings: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(parent, bg=THEME.bg_root)
         self._on_save_sources = on_save_sources
@@ -50,6 +51,8 @@ class SettingsView(tk.Frame):
         btns.pack(side="right")
         make_button(btns, "Run Doctor", on_open_doctor, variant="secondary").pack(side="left", padx=(0, 8))
         make_button(btns, "Classification & Exclusions", on_open_classification, variant="secondary").pack(side="left")
+        if on_open_settings:
+            make_button(btns, "Device & Sync", on_open_settings, variant="secondary").pack(side="left", padx=(8, 0))
 
         grid = tk.Frame(self, bg=THEME.bg_root, padx=24)
         grid.pack(fill="both", expand=True)

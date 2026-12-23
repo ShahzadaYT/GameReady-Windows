@@ -25,12 +25,12 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..hardware import UNKNOWN, DeviceContext, detect_device_context
 from ..identity import GameIdentity
-from ..launch_tester import _candidate_pids, build_detection_plan
+from ..launch_tester import _candidate_pids, _reference, build_detection_plan
 from ..library import GameEntry
 from ..optimiser.inspector import Inspection, inspect_catalog_game
 from ..optimiser.kb import DEFAULT_MODE, GameCatalogEntry
 from ..processes import ProcessTable, default_table
-from ..textnorm import atomic_write
+from ..textnorm import atomic_write, leaf
 from .collectors import CollectorSuite
 from .models import (
     BENCHMARK_SCHEMA_VERSION,
@@ -167,7 +167,9 @@ class BenchmarkRunner:
         if hasattr(self.table, "invalidate"):
             self.table.invalidate()
         plan = build_detection_plan(entry)
-        pids, _signal = _candidate_pids(self.table, plan, pre_existing, started_pid)
+        pids, _signal = _candidate_pids(
+            self.table, plan, pre_existing,
+            _reference(self.table, started_pid, leaf(entry.exe_path)))
         if not pids:
             return None, ""
         unique_pids = list(dict.fromkeys(pids))

@@ -39,6 +39,7 @@ class ModernShell(tk.Frame):
         on_restore_backup: Callable[[str], None],
         on_open_doctor: Callable[[], None],
         on_open_classification: Callable[[], None],
+        on_open_settings: Optional[Callable[[], None]] = None,
         on_section_changed: Optional[Callable[[str], None]] = None,
         on_sync_all_sources: Optional[Callable[[], None]] = None,
         on_profile_selected: Optional[Callable[[int], None]] = None,
@@ -113,6 +114,7 @@ class ModernShell(tk.Frame):
             on_restore_backup=on_restore_backup,
             on_open_doctor=on_open_doctor,
             on_open_classification=on_open_classification,
+            on_open_settings=on_open_settings,
         )
 
         self._views: Dict[str, tk.Frame] = {

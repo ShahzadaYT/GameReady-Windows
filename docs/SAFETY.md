@@ -60,6 +60,24 @@ TDP, power mode, fan profile, VRAM allocation, Armoury Crate, AMD Adrenalin and
 Windows power plans are classified MANUAL. TravelReady shows them so you can
 apply them yourself; it does not change them.
 
+### Only evidence for this exact device is applicable
+
+A recommendation's device check compares the devices its evidence covers with
+the device TravelReady is running on (detected, or chosen by the user). Only an
+exact match can be SAFE. A sibling with the same APU (Z1 Extreme Ally and Ally
+X) is CAUTION, shown and never applied; a different chip or an unrecognised
+device is MANUAL. There is no fixed default device: code that is not told which
+device to plan for uses the detected one, and an unrecognised device never
+receives a SAFE change. The check runs again inside the transaction immediately
+before writing.
+
+### No requests to ROG Ally Life without recorded permission
+
+The source client refuses every live request, including `robots.txt` and the
+reachability probe, until the user records permission
+(`travelready settings permission --allow`). Device detection reads hardware
+information only, through documented interfaces, and writes nothing.
+
 ### Process safety
 
 `processes.py` refuses to terminate any PID in `PROTECTED_PROCESSES` — anti-cheat,
@@ -68,6 +86,12 @@ DRM, launcher authentication and OS components — and the refusal lives inside
 force parameter. Cleanup only ever touches the tree TravelReady started or
 positively identified as the game, and it never kills a process to make a
 settings write possible: if the game or launcher is running, you close it.
+
+A process is identified by its PID, image name and start time, never by its
+PID alone: Windows reuses PIDs, so after a game exits an unrelated program can
+take its number. A child counts only if it started after its parent. Every
+target's identity is checked again immediately before it is closed, and a PID
+that now belongs to another program is reported and left alone.
 
 ## Launch targets are data, not commands
 

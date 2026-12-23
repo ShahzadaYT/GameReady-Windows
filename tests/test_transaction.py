@@ -313,6 +313,7 @@ def test_apply_plan_refuses_readonly_file_and_leaves_no_backup(game_config, prof
     log_path = tmp_path / "log_ro.json"
     original_bytes = game_config.read_bytes()
 
+    mode = os.stat(str(game_config)).st_mode
     os.chmod(str(game_config), stat.S_IREAD)
     try:
         with pytest.raises(T.TransactionError, match="read-only"):
@@ -320,7 +321,7 @@ def test_apply_plan_refuses_readonly_file_and_leaves_no_backup(game_config, prof
                          table=FakeProcessTable(), backup_dir=backup_dir,
                          log_path=log_path)
     finally:
-        os.chmod(str(game_config), stat.S_IWRITE)
+        os.chmod(str(game_config), mode)    # S_IWRITE alone is unreadable on Linux
 
     # Verify no backup was created
     assert not backup_dir.exists() or not list(backup_dir.iterdir())

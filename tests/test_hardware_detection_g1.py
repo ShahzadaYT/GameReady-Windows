@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+from travelready.optimiser.model import SAFE
+from travelready.optimiser.safety import classify_device
 from travelready.hardware import (
     PROCESSOR_FAMILIES,
     UNKNOWN,
@@ -218,3 +220,36 @@ def test_live_windows_hardware_probe_smoke():
     ctx = detect_device_context()
     assert ctx.is_windows is True
     assert ctx.memory.physical_ram_mb is None or ctx.memory.physical_ram_mb > 0
+
+
+# -- one detector: what hardware detection reports, the safety gate accepts --
+
+def _context(manufacturer, product, cpu):
+    return detect_device_context(_mock_backend(
+        read_bios_info=lambda: (manufacturer, product),
+        read_processor_name=lambda: cpu,
+    ))
+
+
+@pytest.mark.parametrize("product,cpu,expected", [
+    ("ROG Ally X RC72LA_RC72LA", "AMD Ryzen Z1 Extreme", "rog_ally_x"),
+    ("ROG Ally RC71L_RC71L", "AMD Ryzen Z1 Extreme", "rog_ally"),
+    ("ROG Ally RC71L_RC71L", "AMD Ryzen Z1", "rog_ally_z1"),
+    ("ROG Xbox Ally X RC73XA_RC73XA", "AMD Ryzen AI Z2 Extreme", "rog_xbox_ally_x"),
+    ("ROG Xbox Ally RC73YA_RC73YA", "AMD Ryzen Z2 A", "rog_xbox_ally"),
+])
+def test_a_detected_ally_is_accepted_by_the_safety_gate(product, cpu, expected):
+    found = _context("ASUSTeK COMPUTER INC.", product, cpu)
+    assert found.device_id == expected
+    assert classify_device(expected, found.device_id).safety == SAFE
+
+
+@pytest.mark.parametrize("manufacturer,product", [
+    ("LENOVO", "83E1 Legion Go"),       # same Z1 Extreme, not an Ally
+    ("ASUSTeK COMPUTER INC.", "ROG Ally RC99ZZ"),
+    ("Gigabyte", "X670 AORUS"),
+])
+def test_an_unrecognised_device_is_still_refused(manufacturer, product):
+    found = _context(manufacturer, product, "AMD Ryzen 9 9900X")
+    for evidence in ("rog_ally", "rog_ally_x"):
+        assert classify_device(evidence, found.device_id).safety != SAFE

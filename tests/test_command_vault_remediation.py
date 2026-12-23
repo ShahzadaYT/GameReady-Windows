@@ -21,6 +21,7 @@ import pytest
 tk = pytest.importorskip("tkinter")
 from tkinter import ttk
 
+from travelready import device
 from travelready import (
     appstate, environment, gui_app, identity as identity_mod,
     preparation, vault_widgets,
@@ -321,7 +322,9 @@ def test_d7_hardware_detection_logic():
     mock_env_base = MagicMock()
     mock_env_base.rog_ally.available = True
     mock_env_base.rog_ally.detail = "ASUS ROG Ally RC71L_RC71L"
-    dev_id, label = environment.detect_device_model(mock_env_base)
+    # RC71L shipped with two processors, so the CPU decides; never guessed.
+    with patch("travelready.environment._query_processor_name", return_value="AMD Ryzen Z1 Extreme"):
+        dev_id, label = environment.detect_device_model(mock_env_base)
     assert dev_id == "rog_ally"
     assert "ROG Ally" in label
 
@@ -335,12 +338,13 @@ def test_d7_hardware_detection_logic():
         assert "Windows PC" in label
 
 
-def test_d7_resolver_safe_routing(gui_instance):
-    """On generic PC, resolver falls back to rog_ally for advisory reference without assuming Ally X."""
+def test_d7_resolver_safe_routing(gui_instance, monkeypatch):
+    """On a generic PC the resolver targets no model at all, so nothing is applied."""
+    monkeypatch.delenv("TRAVELREADY_DEVICE")
     app = gui_instance
-    app.detected_device_id = "unknown"
+    app.device = device.resolve_device(spec=device.DeviceSpec(model="Desktop PC AM5"))
     resolver = app._build_resolver()
-    assert resolver.target_device == opt_model.DEVICE_ROG_ALLY
+    assert resolver.target_device == opt_model.DEVICE_UNKNOWN
 
 
 # ==============================================================================

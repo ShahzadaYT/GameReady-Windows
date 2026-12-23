@@ -35,7 +35,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from ..textnorm import as_path, path_components
 from .model import (
@@ -300,27 +300,28 @@ def classify_setting(key: str, value: str = "") -> Verdict:
     return Verdict(SAFE, "Known user-level game setting with a plain value.")
 
 
-def classify_device(profile_device: str, target_device: str) -> Verdict:
-    """A recommendation only applies to the device it was written for."""
-    from .model import KNOWN_DEVICES
+def classify_device(profile_device: Union[str, Sequence[str]],
+                    target_device: str) -> Verdict:
+    """A recommendation only applies to hardware its evidence covers.
 
-    d = str(profile_device or "").strip().lower()
-    if not d:
-        return Verdict(RESEARCH_REQUIRED, "Profile does not say which device it is for.")
-    if d == target_device:
-        return Verdict(SAFE, f"Profile targets {target_device}.")
-    if d in KNOWN_DEVICES:
-        return Verdict(MANUAL,
-                       f"Profile targets {d}, not {target_device}. Similar hardware "
-                       f"is not the same hardware, so this is not applied automatically.")
-    return Verdict(RESEARCH_REQUIRED, f"Profile targets an unrecognised device ('{profile_device}').")
+    ``profile_device`` is the device class, or classes, the profile was
+    evidenced on; ``target_device`` the class GameReady is running on. Only an
+    exact match is SAFE. A same-APU sibling is CAUTION (shown, never applied),
+    anything further away MANUAL, and a profile naming no recognised device
+    RESEARCH_REQUIRED. See :mod:`travelready.optimiser.evidence`.
+    """
+    from .evidence import match_device
+
+    found = match_device(profile_device, target_device)
+    return Verdict(found.safety, found.reason)
 
 
 # --------------------------------------------------------------------------
 # combined
 # --------------------------------------------------------------------------
 
-def classify_target(key: str, value: str, file_path: str, profile_device: str,
+def classify_target(key: str, value: str, file_path: str,
+                    profile_device: Union[str, Sequence[str]],
                     target_device: str, *, must_exist: bool = False,
                     check_content: bool = False) -> Verdict:
     """Classify a proposed change across every dimension, failing closed.
@@ -342,7 +343,8 @@ def classify_target(key: str, value: str, file_path: str, profile_device: str,
     return Verdict(combined, limiting.reason)
 
 
-def assert_writable(file_path: str, key: str, value: str, profile_device: str,
+def assert_writable(file_path: str, key: str, value: str,
+                    profile_device: Union[str, Sequence[str]],
                     target_device: str) -> None:
     """Raise unless this exact target may be written right now.
 

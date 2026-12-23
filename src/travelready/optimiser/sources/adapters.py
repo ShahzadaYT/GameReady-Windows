@@ -17,6 +17,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from ...preferences import rogallylife_sync_allowed, rogallylife_sync_hint
 from ..kb import MODE_BALANCED, MODE_MAX_BATTERY, MODE_MAX_PERFORMANCE
 from ..rogallylife import bridge as ral_bridge
 from .identity_resolver import ResolvedGameIdentity, titles_match_strict
@@ -235,7 +236,15 @@ class RogAllyLifeAdapter(SourceAdapter):
                 "Offline mode and no local ROG Ally Life cache match.",
             )
 
-        # 2. Live WP search fallback (gracefully handles Cloudflare 403)
+        # 2. Live WP search fallback (gracefully handles Cloudflare 403). A real
+        # request is a download from the site, so it needs the recorded permission.
+        if self.fetcher is default_json_fetcher and not rogallylife_sync_allowed():
+            ms = int((time.monotonic() - t0) * 1000)
+            return [], SourceCheckStatus(
+                self.source_id, self.source_name, "skipped", 0, ms,
+                rogallylife_sync_hint(),
+            )
+
         q = urllib.parse.quote_plus(identity.base_title or identity.canonical_title)
         url = f"https://rogallylife.com/wp-json/wp/v2/posts?search={q}&per_page=5"
         try:

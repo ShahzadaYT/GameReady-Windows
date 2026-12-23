@@ -76,8 +76,12 @@ SETTINGS_STATES = (
 # devices
 # --------------------------------------------------------------------------
 
+#: Device classes. A class is a model *and* its APU: the 2023 ROG Ally was sold
+#: with two different chips under one model code (RC71L), so ``rog_ally`` means
+#: the Ryzen Z1 Extreme version and ``rog_ally_z1`` the Ryzen Z1 version.
 DEVICE_ROG_ALLY_X = "rog_ally_x"
 DEVICE_ROG_ALLY = "rog_ally"
+DEVICE_ROG_ALLY_Z1 = "rog_ally_z1"
 DEVICE_ROG_XBOX_ALLY = "rog_xbox_ally"
 DEVICE_ROG_XBOX_ALLY_X = "rog_xbox_ally_x"
 DEVICE_STEAM_DECK = "steam_deck"
@@ -85,12 +89,32 @@ DEVICE_LEGION_GO = "legion_go"
 DEVICE_UNKNOWN = "unknown"
 
 KNOWN_DEVICES = (
-    DEVICE_ROG_ALLY_X, DEVICE_ROG_ALLY, DEVICE_ROG_XBOX_ALLY,
+    DEVICE_ROG_ALLY_X, DEVICE_ROG_ALLY, DEVICE_ROG_ALLY_Z1, DEVICE_ROG_XBOX_ALLY,
     DEVICE_ROG_XBOX_ALLY_X, DEVICE_STEAM_DECK, DEVICE_LEGION_GO,
 )
 
-#: The device this build targets. A profile for any other device is never
-#: applied automatically, however similar the hardware looks.
+#: What each class is called on screen.
+DEVICE_NAMES = {
+    DEVICE_ROG_ALLY: "ROG Ally (Ryzen Z1 Extreme)",
+    DEVICE_ROG_ALLY_Z1: "ROG Ally (Ryzen Z1)",
+    DEVICE_ROG_ALLY_X: "ROG Ally X",
+    DEVICE_ROG_XBOX_ALLY: "ROG Xbox Ally",
+    DEVICE_ROG_XBOX_ALLY_X: "ROG Xbox Ally X",
+    DEVICE_STEAM_DECK: "Steam Deck",
+    DEVICE_LEGION_GO: "Legion Go",
+    DEVICE_UNKNOWN: "an unrecognised device",
+}
+
+
+def device_name(device: str) -> str:
+    """The on-screen name of a device class; the raw value if unknown."""
+    return DEVICE_NAMES.get(str(device or ""), str(device or "") or DEVICE_NAMES[DEVICE_UNKNOWN])
+
+
+#: The device this project was first built around. It is **not** the device
+#: GameReady runs on: that is detected (see :mod:`travelready.device`) and
+#: decisions use the detected or user-confirmed class. This constant survives
+#: only as the default for a blank profile template.
 TARGET_DEVICE = DEVICE_ROG_ALLY_X
 
 
@@ -182,6 +206,18 @@ class GameProfile:
     hardware_assumptions: str = ""
     exceptions: List[str] = field(default_factory=list)
     config_hint: str = ""
+    #: The device classes the evidence behind this profile came from. Empty
+    #: means "the device named in ``device``", which is how a hand-recorded
+    #: profile states it. A source post that says it was tested on two models
+    #: lists both; this never widens to models the source did not name.
+    evidenced_on: List[str] = field(default_factory=list)
+
+    @property
+    def evidence_devices(self) -> List[str]:
+        """The device classes this profile's evidence actually covers."""
+        if self.evidenced_on:
+            return list(self.evidenced_on)
+        return [self.device] if self.device else []
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -256,6 +292,10 @@ class ChangePlan:
     #: Carries the match confidence and the profile-selection reasoning so the
     #: UI can show both. ``None`` for a locally imported profile.
     resolution: object = None
+    #: The device this plan was built for, and how well the profile's evidence
+    #: matches it (a :class:`travelready.optimiser.evidence.DeviceMatch`).
+    target_device: str = ""
+    device_match: object = None
     generated_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
     #: G4 three-mode RecommendationSet, kept separate from ROG Ally Life ``resolution``.
@@ -316,6 +356,9 @@ class ChangePlan:
             "changes": [c.to_dict() for c in self.changes],
             "config_files": list(self.config_files),
             "warnings": list(self.warnings),
+            "target_device": self.target_device,
+            "evidence": (self.device_match.to_dict()
+                         if hasattr(self.device_match, "to_dict") else None),
             "match": (
                 {
                     "matched_title": self.resolution.match.matched_title,

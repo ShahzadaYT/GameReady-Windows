@@ -26,6 +26,7 @@ def handheld_app(tmp_path, monkeypatch):
     from travelready.gui_app import TravelReadyGUI
 
     gui = TravelReadyGUI(root, synchronous_opt=True)
+    root.maxsize(1280, 720)      # a CI screen is narrower, and Tk would clamp to it
     root.geometry("1280x720+20+20")
     root.update()
     yield gui

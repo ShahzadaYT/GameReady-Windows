@@ -47,7 +47,7 @@ def _desktop_ctx() -> hardware.DeviceContext:
 
 def _ally_x_ctx() -> hardware.DeviceContext:
     return hardware.DeviceContext(
-        device_id="asus_rog_ally_x",
+        device_id="rog_ally_x",
         device_label="ASUS ROG Ally X (RC72LA)",
         manufacturer="ASUSTeK COMPUTER INC.",
         product_name="ROG Ally X RC72LA",
@@ -82,7 +82,7 @@ def _ally_x_ctx() -> hardware.DeviceContext:
 
 def _z2e_handheld_ctx() -> hardware.DeviceContext:
     return hardware.DeviceContext(
-        device_id="asus_rog_ally_rc73",
+        device_id="rog_xbox_ally_x",
         device_label="ASUS ROG Ally (RC73)",
         manufacturer="ASUSTeK COMPUTER INC.",
         product_name="RC73",
@@ -98,7 +98,7 @@ def _z2e_handheld_ctx() -> hardware.DeviceContext:
 
 def _legion_go_z1e_ctx() -> hardware.DeviceContext:
     return hardware.DeviceContext(
-        device_id="lenovo_legion_go",
+        device_id=hardware.UNKNOWN,
         device_label="Lenovo Legion Go (AMD Ryzen Z1 Extreme)",
         manufacturer="LENOVO",
         product_name="83E1 Legion Go",
@@ -142,8 +142,8 @@ def test_two_devices_sharing_apu_stay_distinct():
     ally = format_host_hardware_summary(_ally_x_ctx())
     legion = format_host_hardware_summary(_legion_go_z1e_ctx())
     assert ally["device"] != legion["device"]
-    assert "asus_rog_ally_x" in ally["device"]
-    assert "lenovo_legion_go" in legion["device"]
+    assert "rog_ally_x" in ally["device"]
+    assert "Legion Go" in legion["device"]
     assert ally["display"] != legion["display"]
     assert ally["battery"] != legion["battery"]
     assert host_matches_profile_device(_ally_x_ctx(), "rog_ally_x") is True
@@ -198,6 +198,7 @@ def _make_gui(tmp_path, monkeypatch, **gui_kwargs):
 
 
 def test_gui_host_context_desktop_and_no_generic_pc_or_rog_ally_x(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRAVELREADY_DEVICE")     # this test is about detection
     root, gui = _make_gui(tmp_path, monkeypatch, device_ctx=_desktop_ctx())
     try:
         assert gui.detected_device_id == "desktop_nvidia"
@@ -227,6 +228,7 @@ def test_gui_host_context_desktop_and_no_generic_pc_or_rog_ally_x(tmp_path, monk
 
 
 def test_gui_async_detection_failure_never_falls_back_to_rog_ally_x(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRAVELREADY_DEVICE")     # this test is about detection
     def _boom():
         raise RuntimeError("Simulated probe failure")
 
@@ -251,7 +253,7 @@ def test_gui_async_detection_failure_never_falls_back_to_rog_ally_x(tmp_path, mo
 def test_gui_ally_x_compatibility_matches_rog_ally_x(tmp_path, monkeypatch):
     root, gui = _make_gui(tmp_path, monkeypatch, device_ctx=_ally_x_ctx())
     try:
-        assert gui.detected_device_id == "asus_rog_ally_x"
+        assert gui.detected_device_id == "rog_ally_x"
         assert gui.resolver.target_device == opt_model.DEVICE_ROG_ALLY_X
         assert "ASUS ROG Ally X (RC72LA)" in gui.device_badge_label.cget("text")
     finally:

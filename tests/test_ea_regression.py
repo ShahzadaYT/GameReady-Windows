@@ -12,7 +12,7 @@ import json
 import pytest
 
 from conftest import FIXTURES
-from helpers import VirtualClock, launcher_started
+from helpers import VirtualClock, executables_exist, launcher_started
 from travelready import launch_tester as lt
 from travelready.library import GameEntry, load_library
 from travelready.processes import FakeProcessTable, ProcInfo
@@ -110,12 +110,12 @@ def test_ea_app_never_starting_is_distinct_from_game_never_starting():
 
 # -- other named failure states ---------------------------------------------
 
-def test_game_as_child_process_is_detected(tmp_path):
-    exe = tmp_path / "bf3.exe"
-    exe.write_bytes(b"MZ\x00\x00")
+def test_game_as_child_process_is_detected(monkeypatch):
+    exe = EA_DIR + r"\bf3.exe"
+    executables_exist(monkeypatch, exe)
     table = FakeProcessTable([ProcInfo(900, "cmd.exe", r"C:\Windows\cmd.exe", 1)])
-    table.add_at(4, ProcInfo(4300, "bf3.exe", str(exe), 900))
-    entry = _entry(launch_method="exe", exe_path=str(exe))
+    table.add_at(4, ProcInfo(4300, "bf3.exe", exe, 900))
+    entry = _entry(launch_method="exe", exe_path=exe)
     result = _run(entry, table)
     assert result.status == lt.STATUS_PASS
     assert result.pid == 4300

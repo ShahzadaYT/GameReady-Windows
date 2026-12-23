@@ -147,7 +147,7 @@ def _resolve_scaled_asset(base_dir: Path, rel_path: str) -> Optional[Path]:
     """Resolve an AppxManifest relative image path, including .scale-* variants."""
     if not rel_path:
         return None
-    direct = base_dir / rel_path
+    direct = base_dir / rel_path.replace("\\", "/")
     if direct.is_file():
         return direct
     stem = direct.stem

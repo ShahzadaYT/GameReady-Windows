@@ -45,6 +45,10 @@ class Selection:
     reason: str
     alternatives: Tuple[str, ...] = ()
     exact: bool = True
+    #: The one wattage, out of the profile's published set, that the mode's
+    #: rule chose. A "15/18W" profile chosen for battery is a 15 W
+    #: recommendation, not 18 W; ``None`` when the profile states no wattage.
+    watts: Optional[int] = None
 
     @property
     def found(self) -> bool:
@@ -54,6 +58,8 @@ class Selection:
         if self.profile is None:
             return f"No profile available for {self.mode} mode: {self.reason}"
         lines = [f"{self.profile.label}", f"mode: {self.mode}", f"reason: {self.reason}"]
+        if self.watts is not None:
+            lines.append(f"power target: {self.watts}W")
         if self.alternatives:
             lines.append(f"other profiles: {', '.join(self.alternatives)}")
         return "\n".join(lines)
@@ -67,6 +73,27 @@ def _sort_key(profile: SourceProfile) -> Tuple[int, int, str]:
     except ValueError:
         pixels = 0
     return (watts, pixels, profile.label)
+
+
+def wattage_for(profile: SourceProfile, mode: str,
+                max_watts: Optional[int] = None) -> Optional[int]:
+    """The wattage, from those the profile publishes, that ``mode`` asks for.
+
+    Battery takes the lowest, performance the highest, balanced the one nearest
+    the balanced target (the lower on a tie). A cap removes wattages above it;
+    if none remain, the lowest published wattage is returned and the selection
+    reason says it exceeds the cap. Never a value the profile does not publish.
+    """
+    published = sorted(set(profile.tdp_watts))
+    if not published:
+        return None
+    pool = [w for w in published if max_watts is None or w <= max_watts] or published[:1]
+    if mode == MODE_BATTERY:
+        return pool[0]
+    if mode == MODE_PERFORMANCE:
+        return pool[-1]
+    target = MODE_TARGET_WATTS[MODE_BALANCED]
+    return min(pool, key=lambda w: (abs(w - target), w))
 
 
 def select_profile(game: SourceGame, mode: str = MODE_BALANCED,
@@ -115,15 +142,18 @@ def select_profile(game: SourceGame, mode: str = MODE_BALANCED,
 
     if mode == MODE_BATTERY:
         chosen = rated[0]
-        reason = f"lowest published wattage ({chosen.min_tdp}W)"
+        watts = wattage_for(chosen, mode, max_watts)
+        reason = f"lowest published wattage ({watts}W)"
     elif mode == MODE_PERFORMANCE:
         chosen = rated[-1]
-        reason = f"highest published wattage ({chosen.max_tdp}W)"
+        watts = wattage_for(chosen, mode, max_watts)
+        reason = f"highest published wattage ({watts}W)"
     else:
         target = MODE_TARGET_WATTS[mode]
         chosen = min(rated, key=lambda p: (abs((p.min_tdp or 0) - target), p.min_tdp or 0))
-        distance = abs((chosen.min_tdp or 0) - target)
-        reason = (f"closest published wattage to {target}W ({chosen.min_tdp}W)"
+        watts = wattage_for(chosen, mode, max_watts)
+        distance = abs((watts or 0) - target)
+        reason = (f"closest published wattage to {target}W ({watts}W)"
                   if distance else f"published wattage matches the {target}W target")
 
     if nothing_within_cap and max_watts is not None:
@@ -145,4 +175,4 @@ def select_profile(game: SourceGame, mode: str = MODE_BALANCED,
     if unrated:
         reason += f"; {len(unrated)} profile(s) state no wattage and were not ranked"
 
-    return Selection(chosen, mode, reason, others(chosen), exact=exact)
+    return Selection(chosen, mode, reason, others(chosen), exact=exact, watts=watts)

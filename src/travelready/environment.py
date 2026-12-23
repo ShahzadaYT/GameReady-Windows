@@ -75,6 +75,9 @@ class Environment:
     windows_version: str = ""
     device_model: str = ""
     notes: List[str] = field(default_factory=list)
+    #: The full detection record (a :class:`travelready.device.DeviceSpec`),
+    #: when one was probed. ``rog_ally`` above is derived from it.
+    device: Optional[object] = None
 
     # -- requirement satisfaction -----------------------------------------
 
@@ -177,14 +180,30 @@ def _probe_registry() -> Capability:
     return Capability("registry", True, "winreg available")
 
 
-def probe_network(host: str = "rogallylife.com", *, opener=None,
-                  timeout: int = 8) -> Capability:
+SOURCE_HOST = "rogallylife.com"
+
+
+def probe_network(host: str = SOURCE_HOST, *, opener=None,
+                  timeout: int = 8, permitted: Optional[bool] = None) -> Capability:
     """Is the recommendation source reachable?
 
     Deliberately probes the host TravelReady actually needs rather than a
     generic connectivity check: a captive portal or a policy that allows
     everything except this host both matter, and only this tells us.
+
+    While ROG Ally Life sync is off (see :mod:`travelready.preferences`),
+    GameReady does not contact the site at all, so the answer is "not checked"
+    rather than a request made on the user's behalf.
     """
+    if opener is None and host == SOURCE_HOST:
+        if permitted is None:
+            from .preferences import rogallylife_sync_allowed
+
+            permitted = rogallylife_sync_allowed()
+        if not permitted:
+            return Capability("network", False,
+                              f"not checked: GameReady does not contact {host} while "
+                              f"ROG Ally Life sync is off")
     url = f"https://{host}/robots.txt"
     try:
         if opener is None:
@@ -231,34 +250,17 @@ def _query_processor_name() -> Optional[str]:
 
 
 def detect_device_model(env: Optional[Environment] = None) -> Tuple[str, str]:
-    """Determine device model identifier and human description from environment.
+    """``(device class, label)`` for ``env``, as :mod:`travelready.device` judges it."""
+    from .device import DeviceSpec, classify
 
-    Returns:
-        (device_id, device_label)
-        where device_id is one of:
-            - 'rog_ally_x' (RC72LA / RC73)
-            - 'rog_ally' (RC71L Z1 Extreme / Standard)
-            - 'unknown' (Generic PC or unverified hardware)
-    """
     if env is None:
         env = current(check_network=False)
-    if not env.rog_ally.available:
-        return ("unknown", "Windows PC (Generic)")
-
-    model = (env.rog_ally.detail or "").lower()
-    cpu = (_query_processor_name() or "").lower()
-
-    if "rc72" in model:
-        return ("rog_ally_x", "ROG Ally X (RC72LA)")
-    if "rc71" in model:
-        if "extreme" in cpu:
-            return ("rog_ally", "ROG Ally (RC71L Z1 Extreme)")
-        if "z1" in cpu:
-            return ("rog_ally", "ROG Ally (RC71L Z1 Standard)")
-        return ("rog_ally", "ROG Ally (RC71L)")
-    if "rc73" in model:
-        return ("rog_ally_x", "ROG Ally Variant (RC73)")
-    return ("rog_ally", f"ROG Ally ({env.rog_ally.detail})")
+    if env.rog_ally.available:
+        found = classify(DeviceSpec(model=env.rog_ally.detail or "",
+                                    cpu=_query_processor_name() or ""))
+        if found.known:
+            return (found.device_class, found.name)
+    return ("unknown", "Windows PC (Generic)")
 
 
 def probe_device_context():
@@ -268,29 +270,44 @@ def probe_device_context():
     return detect_device_context()
 
 
-def _probe_rog_ally() -> Capability:
-    """Is this a ROG Ally? Fast registry query with PowerShell CIM fallback."""
-    if not IS_WINDOWS:
-        return Capability("rog_ally", False, "not Windows")
-    model = _query_system_model_registry()
-    if not model:
-        # Fallback to PowerShell CIM
-        model = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                      "(Get-CimInstance Win32_ComputerSystem).Model"]).strip()
-    if not model:
+def _probe_rog_ally(spec=None) -> Capability:
+    """Is this a ROG Ally, and which one? Derived from the device probe.
+
+    One probe (:mod:`travelready.device`) reads the model, CPU and GPU; this
+    only summarises it. Which class decisions use is
+    :func:`travelready.device.resolve_device`, which also honours the user's
+    choice.
+    """
+    from .device import DeviceSpec, classify
+
+    if spec is None:
+        if not IS_WINDOWS:
+            return Capability("rog_ally", False, "not Windows")
+        model = _query_system_model_registry() or _run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-CimInstance Win32_ComputerSystem).Model"]).strip()
+        spec = DeviceSpec(model=model, cpu=_query_processor_name() or "")
+    if not (spec.model or spec.baseboard):
         return Capability("rog_ally", False, "could not read the system model")
-    low = model.lower()
-    known = ("rc71l", "rc72la", "rc73", "rog ally")
-    if any(token in low for token in known):
-        return Capability("rog_ally", True, model)
+    found = classify(spec)
+    if found.known:
+        return Capability("rog_ally", True, f"{found.name} ({spec.model or spec.baseboard})")
+    if "RC71L" in f"{spec.model} {spec.baseboard}".upper():
+        # Certainly an Ally; only which of the two processors is unreadable.
+        return Capability("rog_ally", True, found.reason)
     return Capability("rog_ally", False,
-                      f"system model is '{model}', not a ROG Ally; device-specific "
-                      f"recommendations may not apply")
+                      f"{found.reason} Recommendations are shown for reference "
+                      f"unless you choose the device in Settings.")
 
 
 def detect(*, check_network: bool = True, network_opener=None) -> Environment:
     """Probe this machine. Cheap except for the optional network check."""
     windows = _probe_windows()
+    spec = None
+    if windows:
+        from .device import current_spec
+
+        spec = current_spec()
     env = Environment(
         windows=windows,
         powershell=_probe_powershell(),
@@ -299,7 +316,10 @@ def detect(*, check_network: bool = True, network_opener=None) -> Environment:
         registry=_probe_registry(),
         network=(probe_network(opener=network_opener) if check_network
                  else Capability("network", False, "not checked")),
-        rog_ally=_probe_rog_ally(),
+        rog_ally=(_probe_rog_ally(spec) if spec is not None
+                  else Capability("rog_ally", False, "not Windows")),
+        device_model=(spec.model if spec is not None else ""),
+        device=spec,
     )
     if not windows:
         env.notes.append(

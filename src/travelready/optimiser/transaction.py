@@ -42,7 +42,7 @@ from ..library import GameEntry
 from ..processes import ProcessTable, default_table
 from ..textnorm import atomic_write, atomic_write_bytes
 from .configio import ConfigError, IniDocument, JsonDocument, load_document, unified_diff
-from .model import SAFE, ChangePlan, ProposedChange, TARGET_DEVICE
+from .model import SAFE, ChangePlan, ProposedChange
 from .safety import assert_writable, classify_path
 
 TRANSACTION_LOG = "settings_transactions.json"
@@ -579,13 +579,15 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
                *, table: Optional[ProcessTable] = None,
                backup_dir: Optional[Path] = None,
                log_path: Optional[Path] = None,
-               target_device: str = TARGET_DEVICE) -> TransactionRecord:
+               target_device: Optional[str] = None) -> TransactionRecord:
     """Apply the approved SAFE changes for one file, or change nothing at all.
 
     ``approved`` must be changes the user explicitly selected. Anything not
     SAFE is refused here even if it appears in ``approved``, and
     :func:`~travelready.optimiser.safety.assert_writable` re-checks the target
-    immediately before the write.
+    immediately before the write — including that the profile's evidence
+    covers the device (``target_device``, else the device the plan was built
+    for, else the device GameReady is running on).
     """
     from .inspector import schema_for_file
 
@@ -638,7 +640,11 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
         raise TransactionError(record.error)
 
     # 5 — re-classify every target immediately before writing
-    device = plan.profile.device if plan.profile else target_device
+    if not target_device:
+        from .diff import resolve_target
+
+        target_device = resolve_target(plan.target_device or None)
+    device = plan.profile.evidence_devices if plan.profile else [target_device]
     for change in selected:
         try:
             assert_writable(resolved, change.key, change.recommended, device, target_device)

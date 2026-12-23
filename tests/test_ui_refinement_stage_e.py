@@ -16,6 +16,13 @@ _TINY_PNG = base64.b64decode(
 )
 
 
+def _root_or_skip() -> tk.Tk:
+    try:
+        return tk.Tk()
+    except tk.TclError as exc:
+        pytest.skip(f"no display: {exc}")
+
+
 def test_exact_artwork_key_uses_authoritative_ids_never_names():
     steam = GameEntry(
         name="Hades", launcher="steam", source="steam",
@@ -61,7 +68,7 @@ def test_offline_artwork_caching_from_xbox_manifest(tmp_path, monkeypatch):
 
 
 def test_badge_info_distinguishes_all_six_readiness_states():
-    root = tk.Tk()
+    root = _root_or_skip()
     root.withdraw()
     try:
         grid = vault_widgets.GameCardGrid(root, on_select=lambda _k: None)
@@ -86,7 +93,7 @@ def test_badge_info_distinguishes_all_six_readiness_states():
 
 
 def test_launcher_nav_bar_all_launchers_and_counts():
-    root = tk.Tk()
+    root = _root_or_skip()
     root.withdraw()
     selected = []
     try:
