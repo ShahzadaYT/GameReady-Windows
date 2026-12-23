@@ -308,6 +308,11 @@ def retry_network() -> None:
     _network_down = False
 
 
+def network_failed() -> bool:
+    """A request failed and nothing is asked until :func:`retry_network`."""
+    return _network_down
+
+
 def _get(fetcher, url: str, timeout: float = 6.0):
     """One request. "Not found" is an answer; any other failure ends requests for this run."""
     global _network_down

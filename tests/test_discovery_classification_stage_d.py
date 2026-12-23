@@ -106,8 +106,8 @@ def test_real_fixture_library_counts_after_stage_d(tmp_path, monkeypatch):
     games, non_games = cls.split_games(entries)
     assert len(games) + len(non_games) == len(entries)
     assert len(entries) == 162
-    assert len(games) == 97
-    assert len(non_games) == 65
+    assert len(games) == 96              # Lossless Scaling is not a game
+    assert len(non_games) == 66
     state = appstate.AppState()
     state.set_entries(entries)
     assert len(state.identities) <= len(games)

@@ -61,10 +61,16 @@ class EngineBackend:
         self.cancel_event = threading.Event()
         self._previews: Dict[tuple, object] = {}     # (id, preset, source) -> (Preview, undo)
         self._looking: set = set()
+        self._unreached: set = set()                 # previews made without the network
         self._device = "Looking…"
         self._launchers: Dict[str, Optional[bool]] = {}
         self.state = appstate.AppState(environment=environment.current(check_network=False))
         entries, self.load_message = load_library(data_file(LIBRARY_FILE))
+        self.damaged = ""
+        if self.load_message.startswith("Library corrupt"):
+            kept = ("The old file was kept." if "backed up to" in self.load_message else
+                    "It could not be copied: close TravelReady and copy games.json first.")
+            self.damaged = f"{self.load_message}\n\n{kept} The list starts empty."
         self.state.set_entries(entries)
 
     # -- wiring --------------------------------------------------------------
@@ -72,7 +78,10 @@ class EngineBackend:
         self.app = app
         self._probe()
         app.after(100, self._pump)
-        app.after(300, self._offer_resume)
+        if self.damaged:
+            app.after(300, lambda: app.dialog("Your game list could not be read", self.damaged))
+        else:
+            app.after(300, self._offer_resume)
 
     def post(self, job: Callable[[], None]) -> None:
         """Run ``job`` on the Tk thread. Safe to call from any thread."""
@@ -281,10 +290,23 @@ class EngineBackend:
         def arrived(result) -> None:
             self._looking.discard(key)
             self._previews[key] = result
+            if catalog.network_failed():
+                self._unreached.add(key)
             if self.app and self.app.screen == "game" and self.app.game_id == game_id:
                 self.app.refresh()
 
         threading.Thread(target=work, daemon=True).start()
+
+    def opened(self, game_id: str) -> None:
+        """A game page was opened: one more try if the services could not be reached."""
+        identity = self._identity(game_id)
+        if identity is None:
+            return
+        key = self._settings_key(identity.best_installation().entry)
+        if catalog.network_failed() or key in self._unreached:
+            catalog.retry_network()
+            self._unreached.discard(key)
+            self._previews.pop(key, None)
 
     def _entry(self, game_id: str) -> GameEntry:
         return self._identity(game_id).best_installation().entry
@@ -349,6 +371,9 @@ class EngineBackend:
     def optimise(self) -> Optional[str]:
         entries = self._entries()
         source = Preferences.load().deck_verified
+
+        catalog.retry_network()
+        self._previews.clear()
 
         def work():
             lines, changed = [], 0
@@ -734,11 +759,11 @@ class EngineBackend:
 
         def result(value: str):
             def mark() -> None:
-                entry = best.entry
-                entry.last_result = value
-                entry.offline_failed_at = ""
-                if not value:
-                    entry.online_launch_at = entry.offline_verified_at = ""
+                for entry in entries:
+                    entry.last_result = value
+                    entry.offline_failed_at = ""
+                    if not value:
+                        entry.online_launch_at = entry.offline_verified_at = ""
                 self.state.invalidate_readiness()
                 self._save()
 

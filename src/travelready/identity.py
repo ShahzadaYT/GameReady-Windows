@@ -28,10 +28,12 @@ distinction the Xbox regression collapsed.
 
 from __future__ import annotations
 
+import ntpath
+
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .library import GameEntry, effective_launch_method, identity_key
+from .library import is_pseudo_path, GameEntry, effective_launch_method, identity_key
 from .textnorm import fold
 
 
@@ -144,11 +146,15 @@ class GameIdentity:
         """
         if not self.installations:
             return None
+        # A folder-scan copy of a program a store already lists is never preferred.
+        stored = {_program(i.entry) for i in self.installations if i.launcher != "other"}
+        stored.discard("")
         order = {"steam": 0, "xbox": 1, "epic": 2, "ea": 3, "ubisoft": 4,
                  "gog": 5, "battlenet": 6, "other": 9}
         return sorted(
             self.installations,
-            key=lambda i: (0 if i.can_verify else 1,
+            key=lambda i: (i.launcher == "other" and _program(i.entry) in stored,
+                           0 if i.can_verify else 1,
                            order.get(i.launcher, 8),
                            i.entry.name.lower()),
         )[0]
@@ -197,6 +203,73 @@ def _canonical_title(entries: Sequence[GameEntry]) -> str:
     return sorted(entries, key=score)[0].name
 
 
+def _program(entry: GameEntry) -> str:
+    """The program an entry starts, comparably; "" when it names none."""
+    path = str(entry.exe_path or "").strip()
+    if not path or is_pseudo_path(path):
+        return ""
+    return ntpath.normcase(ntpath.normpath(path))      # Windows rules on any host
+
+
+def _join_same_program(grouped: Dict[str, List[GameEntry]], order: List[str]):
+    """Join groups that start the same program. Returns the joined keys.
+
+    Two store entries with different launch targets may share one starter, so
+    such a program joins nothing: a game must never vanish into another.
+    """
+    holders: Dict[str, List[str]] = {}
+    targets: Dict[str, set] = {}
+    for key in order:
+        for entry in grouped[key]:
+            program = _program(entry)
+            if program:
+                holders.setdefault(program, []).append(key)
+                if entry.launch_target:
+                    targets.setdefault(program, set()).add(entry.launch_target.lower())
+    joined, moved = set(), {}
+    for program, keys in holders.items():
+        if len(targets.get(program, ())) > 1:
+            continue
+        keys = list(dict.fromkeys(moved.get(k, k) for k in keys))
+        if len(keys) < 2:
+            if len([e for e in grouped[keys[0]] if _program(e) == program]) > 1:
+                joined.add(keys[0])
+            continue
+        # The store entry's key survives, so what is filed under it still fits.
+        keys.sort(key=lambda k: all(e.launcher == "other" for e in grouped[k]))
+        keep = keys[0]
+        for key in keys[1:]:
+            grouped[keep] += grouped.pop(key)
+            order.remove(key)
+            joined.discard(key)
+            moved = {k: (keep if v == key else v) for k, v in moved.items()}
+            moved[key] = keep
+        joined.add(keep)
+    return joined
+
+
+def _share_results(group: Sequence[GameEntry], keep: GameEntry) -> None:
+    """Copy onto ``keep`` what the other entries of the same program proved."""
+    def newest(field: str) -> GameEntry:
+        return max(group, key=lambda e: getattr(e, field))      # ISO stamps sort
+
+    if not keep.last_result:
+        other = newest("last_ready")
+        other = other if other.last_result else next((e for e in group if e.last_result), keep)
+        keep.last_result, keep.last_ready = other.last_result, other.last_ready
+    online = newest("online_launch_at")
+    if online.online_launch_at > keep.online_launch_at:
+        keep.online_launch_at, keep.windows_build = online.online_launch_at, online.windows_build
+    proven = newest("offline_verified_at")
+    if proven.offline_verified_at > keep.offline_verified_at:
+        keep.offline_verified_at = proven.offline_verified_at
+        keep.offline_verified_build = proven.offline_verified_build
+    keep.offline_failed_at = newest("offline_failed_at").offline_failed_at
+    if keep.offline_verified_at > keep.offline_failed_at:
+        keep.offline_failed_at = ""
+    keep.ownership = keep.ownership or next((e.ownership for e in group if e.ownership), "")
+
+
 def build_identities(entries: Sequence[GameEntry],
                      *, include_infrastructure: bool = False,
                      fold_dlc: bool = False) -> List[GameIdentity]:
@@ -226,10 +299,12 @@ def build_identities(entries: Sequence[GameEntry],
             order.append(key)
         grouped[key].append(entry)
 
+    joined = _join_same_program(grouped, order)
     identities: List[GameIdentity] = []
     for key in order:
         group = grouped[key]
-        canonical = _canonical_title(group)
+        stored = [e for e in group if e.launcher != "other"] if key in joined else []
+        canonical = _canonical_title(stored or group)
         identity = GameIdentity(
             key=key,
             canonical_title=canonical,
@@ -237,6 +312,8 @@ def build_identities(entries: Sequence[GameEntry],
         )
         for entry in group:
             identity.add_alias(entry.name)
+        if key in joined:
+            _share_results(group, identity.best_installation().entry)
         identities.append(identity)
 
     return _fold_dlc_identities(identities) if fold_dlc else identities

@@ -269,16 +269,20 @@ def load_library(path: Path) -> Tuple[List[GameEntry], str]:
     path = Path(path)
     if not path.exists():
         return [], "No library file yet."
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+
+    def corrupt(why: object) -> Tuple[List[GameEntry], str]:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         backup = path.with_name(path.name + ".corrupt-" + stamp)
         try:
             shutil.copy2(path, backup)
-            return [], f"Library corrupt ({exc}); backed up to {backup.name}."
+            return [], f"Library corrupt ({why}); backed up to {backup.name}."
         except OSError:
-            return [], f"Library corrupt ({exc}); could not back up."
+            return [], f"Library corrupt ({why}); could not back up."
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:        # bad JSON, or not text at all
+        return corrupt(exc)
 
     if isinstance(raw, list):           # very old: a bare list of games
         version, games = "1", raw
@@ -286,7 +290,7 @@ def load_library(path: Path) -> Tuple[List[GameEntry], str]:
         version = str(raw.get("version") or "1")
         games = raw.get("games") or raw.get("entries") or []
     else:
-        return [], "Library corrupt (unrecognised structure)."
+        return corrupt("unrecognised structure")
 
     entries: List[GameEntry] = []
     for item in games:

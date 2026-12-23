@@ -90,6 +90,21 @@ CATALOGUE_LAUNCHERS = frozenset({
     "steam", "epic", "ea", "ubisoft", "gog", "battlenet", "xbox",
 })
 
+#: Store packages and Steam apps that are known not to be games, by exact ID.
+NOT_GAME_PACKAGES = frozenset({
+    "4df9e0f8.netflix_mcm4njqhnhss8",
+    "microsoftcorporationii.windowshdrcalibration_8wekyb3d8bbwe",
+})
+NOT_GAME_STEAM_APPS = frozenset({
+    "228980",       # Steamworks Common Redistributables
+    "431960",       # Wallpaper Engine
+    "993090",       # Lossless Scaling
+})
+_STEAM_APP = re.compile(r"(?:rungameid/|-applaunch\s+)(\d+)")
+_PACKAGES_KEY = (r"Software\Classes\Local Settings\Software\Microsoft\Windows"
+                 r"\CurrentVersion\AppModel\Repository\Packages")
+
+
 #: Files that games ship with and other software almost never does: engine
 #: runtimes, store SDKs and game middleware. Lower-case file names.
 GAME_FILES = {
@@ -224,7 +239,8 @@ def _has_component(components: Sequence[str], wanted) -> Optional[str]:
 
 def classify(name: str, *, exe_path: str = "", install_dir: str = "",
              launcher: str = "", app_id: str = "", evidence: str = "",
-             override: str = "",
+             override: str = "", target: str = "",
+             package_is_game: Optional[bool] = None,
              source: str = "", manual_state: str = "") -> Classification:
     """Classify one discovered entry. Ordered rules; first match wins.
 
@@ -259,6 +275,12 @@ def classify(name: str, *, exe_path: str = "", install_dir: str = "",
     if override == OVERRIDE_NOT_GAME:
         return Classification(APPLICATION, "you marked it as not a game.",
                               "user-override", state=EXCLUDED)
+
+    steam = _STEAM_APP.search(target or "")
+    if (str(app_id).split("!", 1)[0].lower() in NOT_GAME_PACKAGES
+            or (steam and lnch == "steam" and steam.group(1) in NOT_GAME_STEAM_APPS)):
+        return Classification(APPLICATION, f"'{title}' is a known program that is not a game.",
+                              "known-program", state=EXCLUDED)
 
     # 0b. Nothing in the Windows folder is a game: Command Prompt, PowerShell,
     #     Task Manager and RecoveryDrive were all being offered for testing.
@@ -346,6 +368,11 @@ def classify(name: str, *, exe_path: str = "", install_dir: str = "",
                 f"the Store package '{app_id.split('!')[0]}' is a system or "
                 f"utility app, not a game.",
                 "store-package", state=EXCLUDED)
+        if package_is_game is False:
+            return Classification(
+                APPLICATION,
+                "its Store package has no MicrosoftGame.config and no game files.",
+                "no-game-config", state=EXCLUDED)
         return Classification(
             GAME,
             f"verified Store/Xbox game package '{app_id.split('!')[0]}'.",
@@ -495,9 +522,47 @@ def _folder_evidence(folder: str) -> str:
     return ""
 
 
+@lru_cache(maxsize=512)
+def package_folder(family: str) -> str:
+    """Where an installed Store package lives, from the registry; "" if unknown."""
+    name, _, publisher = family.lower().rpartition("_")
+    if not name:
+        return ""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _PACKAGES_KEY) as packages:
+            for index in range(winreg.QueryInfoKey(packages)[0]):
+                full = winreg.EnumKey(packages, index)
+                low = full.lower()
+                # Name_Version_Arch_Resource_Publisher; resource packs have no program.
+                if low.startswith(name + "_") and low.endswith("__" + publisher):
+                    with winreg.OpenKey(packages, full) as key:
+                        return winreg.QueryValueEx(key, "PackageRootFolder")[0]
+    except (ImportError, OSError):
+        return ""
+    return ""
+
+
+def package_is_game(app_id: str) -> Optional[bool]:
+    """Whether a Store package's own folder says game. ``None``: cannot tell."""
+    folder = package_folder(app_id.split("!", 1)[0])
+    if not folder:
+        return None
+    try:
+        with os.scandir(folder) as listing:
+            names = {item.name.lower() for item in listing}
+    except OSError:
+        return None
+    if not names:
+        return None
+    return "microsoftgame.config" in names or bool(_folder_evidence(folder))
+
+
 def clear_evidence_cache() -> None:
     """Forget cached folder listings, so the next classification looks again."""
     _folder_evidence.cache_clear()
+    getattr(package_folder, "cache_clear", lambda: None)()
 
 
 def set_override(entry, value: str,
@@ -528,12 +593,16 @@ def classify_entry(entry, manual_store: Optional[ManualClassificationStore] = No
     evidence = ""
     if not override and launcher.lower() not in CATALOGUE_LAUNCHERS:
         evidence = game_files_evidence(exe_path)
+    app_id = app_id or getattr(entry, "app_user_model_id", "") or ""
+    packaged = package_is_game(app_id) if app_id and not override else None
     return classify(
         getattr(entry, "name", ""),
+        target=target,
+        package_is_game=packaged,
         exe_path=exe_path,
         install_dir=getattr(entry, "install_dir", "") or "",
         launcher=launcher,
-        app_id=app_id or getattr(entry, "app_user_model_id", "") or "",
+        app_id=app_id,
         source=getattr(entry, "source", "") or "",
         manual_state=manual_state,
         evidence=evidence,

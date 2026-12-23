@@ -305,7 +305,7 @@ def test_the_real_library_loads_into_the_model():
     entries, _ = _load_fixture()
     state = AppState(environment=offline_environment())
     state.set_entries(entries)
-    assert len(state.identities) == 90
+    assert len(state.identities) == 89        # Lossless Scaling is not a game
     assert state.non_games, "launcher software must still be separated out"
     assert state.summary()
 

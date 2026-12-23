@@ -181,6 +181,7 @@ class HandheldApp(tk.Frame):
             if self.screen != "game":
                 self._came_from = self.screen
             self.game_id = game_id
+            self.backend.opened(game_id)
         self.screen = screen
         self.focused = None
         self.refresh()

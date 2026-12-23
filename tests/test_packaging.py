@@ -161,8 +161,7 @@ def test_every_package_module_is_reachable_from_the_entry_point():
                    if p.stem not in ("__init__", "__main__")}
     orphans = sorted(all_modules - reachable)
     # Example data for the tests and screenshots; the app never shows it.
-    # artwork.py drew the old window's covers; kept until someone decides it goes.
-    orphans = sorted(set(orphans) - {"demo", "artwork"})
+    orphans = sorted(set(orphans) - {"demo"})
     assert not orphans, (
         f"modules nothing imports, so the build omits them: {orphans}")
 

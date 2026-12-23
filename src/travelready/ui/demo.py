@@ -114,6 +114,9 @@ class DemoBackend:
     def scan(self):
         self._record("scan")
 
+    def opened(self, game_id):
+        pass
+
     def actions(self, where, game_id=None):
         return ((f"Example action ({where})", lambda: self._record("action", where, game_id)),)
 
