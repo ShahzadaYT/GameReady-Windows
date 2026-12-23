@@ -49,6 +49,8 @@ def tk_root():
 def mini_library(tmp_path, monkeypatch):
     """Provide a minimal 3-game library so GUI tests run in milliseconds."""
     monkeypatch.setenv("TRAVELREADY_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("travelready.optimiser.profiles.BUNDLED_PROFILE_DIR",
+                        Path(__file__).parent / "fixtures" / "profiles")
     entries = [
         {
             "id": "steam_1091500",

@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from travelready import device as D
+from travelready.hardware import classify_gpu_vendor_and_type
 from travelready.library import GameEntry
 from travelready.optimiser import catalog as C
 from travelready.optimiser import transaction as tx
@@ -244,3 +246,80 @@ def test_one_preset_for_the_library_with_a_per_game_override(world):
     assert C.preset_for(world.entry, prefs) == "performance"
     assert C.preset_for(GameEntry(name="Other"), prefs) == "battery"
     assert C.preset_for(GameEntry(name="Other"), Preferences()) == "balanced"
+
+
+# -- the two machines --------------------------------------------------------
+
+#: The travel device and the development mini PC, as detection sees them.
+ALLY_X = {"Model": "ROG Xbox Ally X RC73XA", "Cpu": "AMD Ryzen AI Z2 Extreme"}
+MINI_PC = {"Model": "NucBox K8 Plus", "Cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics"}
+
+
+def detect(machine, gpu="AMD Radeon 780M Graphics"):
+    spec = D.parse_cim({**machine, "Gpus": [{"Name": gpu}]})
+    return D.classify(spec).device_class, spec.cpu
+
+
+@pytest.mark.parametrize("gpu", ["AMD Radeon 890M Graphics", "AMD Radeon 870M",
+                                 "AMD Radeon(TM) Graphics", ""])
+def test_ally_x_is_z2e_whatever_the_graphics_are_called(gpu):
+    device, cpu = detect(ALLY_X, gpu)
+    assert (device, C.chip_class(device, cpu)) == ("rog_xbox_ally_x", "z2e")
+
+
+def test_the_780m_mini_pc_is_z1e(world):
+    device, cpu = detect(MINI_PC)
+    assert (device, C.chip_class(device, cpu)) == ("unknown", "z1e")
+    p = C.preview(world.entry, "balanced", device=device, cpu=cpu, refresh_hz=60,
+                  games_dir=world.games, reports=[])
+    assert rows(p)["frame_rate_limit"].proposed == "30"        # 60 Hz screen
+    # An unrecognised device is still never written to (docs/SAFETY.md).
+    assert not p.can_apply and "not recognised" in p.reason
+    world.entry.launcher = "xbox"
+    p = C.preview(world.entry, "balanced", device=device, cpu=cpu,
+                  games_dir=world.games, reports=[])
+    assert "Default Game Profile" not in p.reason
+
+
+@pytest.mark.parametrize("cpu,chip", [
+    ("AMD Ryzen 7 7840U w/ Radeon 780M Graphics", "z1e"), ("AMD Ryzen Z1 Extreme", "z1e"),
+    ("AMD Ryzen 7 8840U", "z1e"), ("AMD Ryzen Z2 Extreme", "z2e"),
+    ("AMD Ryzen Z1", "low"), ("AMD Ryzen Z2 A", "low"),
+    ("AMD Ryzen 5 7600X 6-Core Processor", ""), ("", ""),
+])
+def test_chip_class_from_the_processor(cpu, chip):
+    assert C.chip_class("unknown", cpu) == chip
+
+
+def test_a_preset_tested_on_780m_reaches_the_ally_x_marked_slower(world):
+    data = game_dict()
+    data["presets"] = {"z1e": {"balanced": {
+        "settings": {"shadow_quality": "low"}, "target_fps": 30, "tested_on": "780M",
+        "source_url": "https://example.com/x", "verified": "2026-12-23"}}}
+    (world.games / "test-game.json").write_text(json.dumps(data), encoding="utf-8")
+    p = preview(world, device="rog_xbox_ally_x")
+    assert "780M" in p.source and "Tested on a slower chip" in p.source
+    assert rows(p)["shadow_quality"].proposed == "low"
+    assert rows(p)["frame_rate_limit"].proposed == "40"       # this screen's Balanced cap
+    device, cpu = detect(MINI_PC)
+    p = C.preview(world.entry, "balanced", device=device, cpu=cpu, refresh_hz=60,
+                  games_dir=world.games, reports=[])
+    assert "slower" not in p.source and rows(p)["frame_rate_limit"].proposed == "30"
+
+
+def test_a_slower_chips_report_is_marked(world):
+    report = [C.Report(chip="z1e", device="ROG Ally X", settings={"vsync": "on"},
+                       target_fps=40, url="https://example.com/r")]
+    assert "Tested on a slower chip" in preview(world, device="rog_xbox_ally_x",
+                                                reports=report).source
+    assert "slower" not in preview(world, device="rog_ally_x", reports=report).source
+
+
+@pytest.mark.parametrize("name,kind", [
+    ("AMD Radeon 870M", "integrated"), ("AMD Radeon 890M Graphics", "integrated"),
+    ("AMD Radeon(TM) 860M", "integrated"), ("AMD Radeon 610M", "integrated"),
+    ("AMD Radeon RX 7600M XT", "discrete"), ("AMD Radeon RX 6800M", "discrete"),
+    ("AMD Radeon Pro 560M", "discrete"), ("AMD Radeon PRO W6600M", "discrete"),
+])
+def test_radeon_integrated_names_follow_a_rule(name, kind):
+    assert classify_gpu_vendor_and_type(name) == ("amd", kind)

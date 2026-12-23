@@ -52,6 +52,14 @@ _DEVICE_CHIP = {
     DEVICE_ROG_XBOX_ALLY_X: "z2e",
     DEVICE_ROG_ALLY_Z1: "low", DEVICE_ROG_XBOX_ALLY: "low", DEVICE_STEAM_DECK: "low",
 }
+#: For a handheld or mini PC whose model is not one of the above: the processor
+#: name decides, never the graphics name. First match wins.
+_CPU_CHIPS = (
+    (r"\bZ2 EXTREME\b", "z2e"),
+    # 780M processors: the same silicon as the Z1 Extreme.
+    (r"\bZ1 EXTREME\b|\b780M\b|\b(7840|7940|8840|8845|8945)(U|HS|H)\b", "z1e"),
+    (r"\bZ1\b|\bZ2 A\b", "low"),
+)
 #: A report's device name to its chip. Where one name was sold with two chips
 #: (ROG Ally, Legion Go S) the stronger is assumed: only a weaker device's
 #: settings are a safe floor.
@@ -114,6 +122,12 @@ class Preview:
     file_path: str = ""
     rows: List[Row] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+
+
+def chip_class(device: str, cpu: str = "") -> str:
+    """``low``, ``z1e``, ``z2e``, or ``''`` when neither model nor processor says."""
+    return _DEVICE_CHIP.get(device) or next(
+        (chip for pattern, chip in _CPU_CHIPS if re.search(pattern, cpu.upper())), "")
 
 
 def preset_for(entry: GameEntry, prefs) -> str:
@@ -316,16 +330,15 @@ def _estimate(preset: str, gpu_memory_gb: Optional[float]) -> Dict[str, str]:
 
 
 def _best_report(reports: List[Report], chip: str, fps: int) -> Optional[Report]:
-    """Same chip first, then the strongest weaker one; nearest frame rate wins."""
-    usable = [r for r in reports if CHIPS.index(r.chip) <= CHIPS.index(chip)]
-    return min(usable, default=None,
-               key=lambda r: (-CHIPS.index(r.chip), abs((r.target_fps or 0) - fps)))
+    """The report from ``chip`` whose frame rate is nearest."""
+    return min((r for r in reports if r.chip == chip), default=None,
+               key=lambda r: abs((r.target_fps or 0) - fps))
 
 
 def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
             reports: Optional[List[Report]] = None, games_dir: Optional[Path] = None,
             refresh_hz: Optional[int] = None, gpu_memory_gb: Optional[float] = None,
-            online: bool = True) -> Preview:
+            cpu: str = "", online: bool = True) -> Preview:
     """What ``preset`` would do to ``entry``. Writes nothing to any game."""
     if preset not in PRESETS:
         raise ValueError(f"Unknown preset '{preset}'.")
@@ -335,26 +348,38 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
         device = resolve_device().device_class
         spec = current_spec()
         refresh_hz, gpu_memory_gb = spec.gpu.refresh_hz, spec.gpu_memory_gb
+        cpu = spec.cpu
 
     game = find_game(entry, games_dir)
     config = (game or {}).get("config") or {}
     # A file path belongs to one store's build of the game.
     keys = config.get("keys", {}) if entry.launcher in (game or {}).get("store_ids", {}) else {}
-    chip = _DEVICE_CHIP.get(device, "")
+    chip = chip_class(device, cpu)
     offered = keys.get("frame_rate_limit", {}).get("values")
     fps = _frame_cap(preset, device, refresh_hz, offered)
 
     result = Preview(entry.name, preset, device, ESTIMATE)
-    bundled = (game or {}).get("presets", {}).get(chip, {}).get(preset)
-    report = None
+    # This chip's own source first, then each weaker one: a slower chip's
+    # settings are a safe floor, a faster one's are not.
+    bundled = report = None
+    source_chip = ""
+    for source_chip in CHIPS[:CHIPS.index(chip) + 1][::-1] if chip else ():
+        bundled = (game or {}).get("presets", {}).get(source_chip, {}).get(preset)
+        if bundled:
+            break
+        if reports is None:
+            reports = fetch_reports(_appid(entry), online=online)
+        report = _best_report(reports, source_chip, int(fps))
+        if report:
+            break
+
     if bundled:
-        settings = {"frame_rate_limit": str(bundled["target_fps"]), **bundled["settings"]}
+        # A borrowed preset's frame cap belongs to the other machine's screen.
+        cap = fps if source_chip != chip else str(min(bundled["target_fps"], int(fps)))
+        settings = {**bundled["settings"], "frame_rate_limit": cap}
         result.source = f"Tested on {bundled['tested_on']}, {bundled['verified']}"
         result.source_url = bundled["source_url"]
     else:
-        if chip and reports is None:
-            reports = fetch_reports(_appid(entry), online=online)
-        report = _best_report(reports or [], chip, int(fps)) if chip else None
         if report:
             settings = dict(report.settings)
             settings.pop("resolution", None)
@@ -370,6 +395,8 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
         else:
             settings["resolution"] = f"{width}x{height}"
         settings["frame_rate_limit"] = fps
+    if (bundled or report) and source_chip != chip:
+        result.source += ". Tested on a slower chip"
 
     path = expand_path(config.get("path", "")) if keys else ""
     document = None
@@ -398,19 +425,19 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
         result.notes.append(f"No frame cap can be set here, so longer battery life is not "
                             f"promised. Cap it at {fps} fps in the game's menu if it has one.")
 
-    result.reason = result.reason or _blocker(entry, result, game, keys, chip)
+    result.reason = result.reason or _blocker(entry, result, game, keys)
     result.can_apply = not result.reason
     return result
 
 
-def _blocker(entry, result: Preview, game, keys, chip: str) -> str:
+def _blocker(entry, result: Preview, game, keys) -> str:
     """Why nothing may be written, or ``''``."""
     if entry.launcher == "xbox" and result.device in _XBOX_ALLY:
         return ("Left alone: Xbox may already manage this game with a Default Game Profile, "
                 "and TravelReady cannot tell. Change settings in the game's menu.")
     if not game or not keys:
         return "No verified settings file for this game. Change these in the game's menu."
-    if not chip:
+    if result.device not in _DEVICE_CHIP:
         return ("This device is not recognised, so nothing is applied. Choose your device in "
                 "Settings, or change these in the game's menu.")
     verdict = anticheat.assess(entry)

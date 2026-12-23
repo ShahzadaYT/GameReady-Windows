@@ -468,10 +468,12 @@ def classify_gpu_vendor_and_type(name: str) -> Tuple[str, str]:
 
     if "amd" in low or "radeon" in low or "ati " in low:
         # Known discrete desktop/mobile Radeon RX / PRO families
-        if re.search(r"\bradeon\s*(rx|pro\s+w|vega\s+56|vega\s+64|r9|r7)\b", low):
+        if re.search(r"\bradeon(\(tm\))?\s*(rx|pro|vega\s+56|vega\s+64|r9|r7)\b", low):
             return "amd", "discrete"
         # Known APU integrated graphics families
-        if any(tok in low for tok in ("780m", "740m", "890m", "880m", "680m", "660m", "radeon(tm) graphics", "radeon graphics")):
+        # Three-digit "M" names from 600 up are the graphics inside the processor.
+        if re.search(r"\b[6-9]\d0m\b", low) or any(
+                tok in low for tok in ("radeon(tm) graphics", "radeon graphics")):
             return "amd", "integrated"
         return "amd", UNKNOWN
 
