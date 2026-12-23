@@ -480,7 +480,7 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> st
     if run.status == STATUS_COMPLETE:
         first += "The run finished."
     else:
-        first += (f"The run stopped: {run.stop_reason or 'it was interrupted'}. "
+        first += (f"The run stopped: {(run.stop_reason or 'it was interrupted').rstrip('.')}. "
                   f"{len(run.remaining)} not done.")
     lines = [first]
     if run.unsaved:

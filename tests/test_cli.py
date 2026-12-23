@@ -71,13 +71,13 @@ def test_list_json_excludes_non_games_by_default(capsys, library):
 def test_status_reports_unverifiable_games_honestly(capsys, library):
     _, out, _ = run(capsys, "--library", library, "-q", "status")
     assert "cannot be verified automatically" in out
-    assert "NOT READY" in out
+    assert "Needs you" in out and "READY" not in out
 
 
 def test_report_groups_by_readiness(capsys, library):
     _, out, _ = run(capsys, "--library", library, "-q", "report")
     assert "TRAVELREADY TRIP REPORT" in out
-    assert "READY" in out and "UNTESTED" in out
+    assert "Needs you (" in out
 
 
 def test_export_and_reimport(capsys, library, tmp_path):

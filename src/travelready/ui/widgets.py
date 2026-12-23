@@ -105,6 +105,7 @@ class RowList(tk.Canvas):
         self.rows: List = list(rows)
         self.columns = columns
         self.on_open = on_open
+        self.on_select: Optional[Callable[[], None]] = None
         self.row_h = px(self, height)
         self.index = max(0, min(index, len(self.rows) - 1))
         self.offset = 0
@@ -137,7 +138,19 @@ class RowList(tk.Canvas):
             return False
         self.index = new
         self._reveal()
+        if self.on_select:
+            self.on_select()
         return True
+
+    def cut_off(self, index: int) -> bool:
+        """Whether a cell of this row is shown with an ellipsis."""
+        width, pad = self._view()[0], px(self, 14)
+        if not self.rows or width <= 1:
+            return False
+        ends = list(self.columns[1:]) + [1.0]
+        return any(self._font.measure(text) > int((end - start) * width) - 2 * pad
+                   for (text, _c, pill), start, end in zip(self.rows[index], self.columns, ends)
+                   if not pill and len(text) > 1)
 
     def activate(self) -> None:
         if self.on_open and self.rows:
@@ -161,6 +174,8 @@ class RowList(tk.Canvas):
         if 0 <= row < len(self.rows):
             self.index = row
             self.redraw()
+            if self.on_select:
+                self.on_select()
             self.activate()
 
     # -- drawing -------------------------------------------------------------

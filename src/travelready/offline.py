@@ -179,7 +179,8 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
         return GameStatus(WONT_WORK, "It did not start in the offline rehearsal on "
                           f"{failed.astimezone():%d %b}.", launch_again=True)
     if result in _FAILED:
-        return needs("last start failed", f"The last attempt ended in {result}.")
+        return needs("last start failed", "The last start took too long."
+                     if result == "TIMEOUT" else "The last start did not work.")
     if launcher == "xbox":
         allowed = _when(trip.xbox_offline_since)
         if allowed is None:

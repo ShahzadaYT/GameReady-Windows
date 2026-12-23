@@ -301,7 +301,7 @@ def classify(spec: DeviceSpec) -> DeviceClassification:
 
     return DeviceClassification(
         DEVICE_UNKNOWN,
-        f"Model '{shown}' is not a ROG Ally model GameReady recognises.", "unknown")
+        f"Model '{shown}' is not a ROG Ally model TravelReady recognises.", "unknown")
 
 
 # --------------------------------------------------------------------------

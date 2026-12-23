@@ -150,20 +150,26 @@ def cmd_list(args) -> int:
     return 0
 
 
+def _offline_statuses(entries: Sequence[GameEntry]) -> list:
+    """``(game, status)`` for every game, in the words the window uses."""
+    trip = offline.Trip.load()
+    return [(i, offline.game_status(i, trip))
+            for i in identity_mod.build_identities(entries)]
+
+
 def cmd_status(args) -> int:
     entries = _filtered(_load(args), args)
-    summary = readiness.summarize(entries)
-    print(f"Library: {summary['total']} games")
-    for state in readiness.STATES:
-        if summary.get(state):
-            print(f"  {state:<10} {summary[state]}")
+    games = _offline_statuses(entries)
+    print(f"Library: {len(games)} games")
+    for name in offline.STATUSES:
+        count = sum(1 for _, s in games if s.status == name)
+        if count:
+            print(f"  {name:<34} {count}")
     blind = [e for e in entries if not lt.build_detection_plan(e).has_any_signal]
     if blind:
         print(f"\n{len(blind)} game(s) cannot be verified automatically:")
         for entry in blind[:20]:
             print(f"  - {entry.name} ({entry.launcher})")
-    print("\nTRAVEL READY" if readiness.is_travel_ready(entries)
-          else "\nNOT READY - some games still need attention.")
     return 0
 
 
@@ -398,35 +404,35 @@ def cmd_rehearse(args) -> int:
 
 def cmd_report(args) -> int:
     entries = _filtered(_load(args), args)
-    summary = readiness.summarize(entries)
+    games = sorted(_offline_statuses(entries), key=lambda g: g[0].canonical_title.lower())
     resolver = _resolver(args) if args.settings else None
     print("=" * 60)
     print("TRAVELREADY TRIP REPORT")
     print("=" * 60)
     if resolver is not None:
         print()
-        print(f"{'Game':<34}{'Launcher':<11}{'Settings':<14}Launch")
+        print(f"{'Game':<34}{'Launcher':<11}{'Settings':<14}Offline")
         print("-" * 72)
-        for entry in sorted(entries, key=lambda e: e.name.lower()):
-            state = readiness.state_of(entry)
-            launch = "Ready" if state == readiness.STATE_READY else state.title()
-            print(f"{entry.name[:33]:<34}{entry.launcher:<11}"
-                  f"{readiness.settings_state_of(entry, resolver):<14}{launch}")
+        for identity, status in games:
+            installation = identity.best_installation()
+            if installation is None:
+                continue
+            entry = installation.entry
+            print(f"{identity.canonical_title[:33]:<34}{entry.launcher:<11}"
+                  f"{readiness.settings_state_of(entry, resolver):<14}{status.status}")
         print()
-        print("Settings and launch readiness are separate: a game with no published")
-        print("profile is still ready to travel.")
-    for state in readiness.STATES:
-        rows = [e for e in entries if readiness.state_of(e) == state]
+        print("Settings and offline status are separate: a game with no published")
+        print("profile can still be taken along.")
+    for name in offline.STATUSES:                   # worst first, as in the window
+        rows = [g for g in games if g[1].status == name]
         if not rows:
             continue
-        print(f"\n{state} ({len(rows)})")
+        print(f"\n{name} ({len(rows)})")
         print("-" * 60)
-        for entry in sorted(rows, key=lambda e: e.name.lower()):
-            line = f"  {entry.name} [{entry.launcher}]"
-            hint = readiness.failure_hint(entry)
-            print(f"{line}\n      {hint}" if hint else line)
-    print("\n" + ("TRAVEL READY" if readiness.is_travel_ready(entries)
-                  else "NOT READY"))
+        for identity, status in rows:
+            installation = identity.best_installation()
+            store = f" [{installation.entry.launcher}]" if installation else ""
+            print(f"  {identity.canonical_title}{store}\n      {status.reason}")
     return 0
 
 

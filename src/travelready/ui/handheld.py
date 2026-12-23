@@ -9,9 +9,11 @@ from __future__ import annotations
 import tkinter as tk
 import os
 import string
+import traceback
 from datetime import date, timedelta
 from typing import Callable, List, Optional, Sequence, Tuple
 
+from ..apppaths import data_file
 from .gamepad import GamepadPoller
 from .model import PRESETS, Backend, Game, Status
 from .theme import THEME, make_card
@@ -95,12 +97,27 @@ class HandheldApp(tk.Frame):
             self.after(80, self._poll)
 
     def _poll(self) -> None:
-        pressed = self.gamepad.poll_pressed()
-        # XInput is system-wide: a game being played or checked must not drive the app.
-        if self.focus_displayof() is not None:
-            for button in sorted(pressed):
-                self.press(button)
-        self.after(80, self._poll)
+        try:
+            pressed = self.gamepad.poll_pressed()
+            # XInput is system-wide: a game being played or checked must not drive the app.
+            if self.focus_displayof() is not None:
+                for button in sorted(pressed):
+                    self.press(button)
+        except Exception as exc:
+            self.failed(exc)
+        finally:
+            self.after(80, self._poll)
+
+    def failed(self, exc: BaseException) -> None:
+        """Something broke: keep a record for a report, say so in plain words."""
+        try:
+            with open(data_file("error.log"), "a", encoding="utf-8") as log:
+                log.write("".join(traceback.format_exception(exc)))
+        except OSError:
+            pass
+        if self._overlay_kind != "progress":        # a run carries on behind its own screen
+            self.dialog("Something went wrong",
+                        "That did not work. The details are in error.log in the data folder.")
 
     # -- navigation ----------------------------------------------------------
     def press(self, button: str) -> None:
@@ -112,6 +129,8 @@ class HandheldApp(tk.Frame):
         elif button == "B":
             if self._overlay_kind == "dialog":
                 self._close_overlay(self._on_cancel)
+            elif self._overlay_kind == "progress" and self._asking:
+                self._progress_buttons()
             elif self._overlay is None and self.screen == "game":
                 self.show(self._came_from)
         elif self._overlay is None:
@@ -248,7 +267,7 @@ class HandheldApp(tk.Frame):
                          selected=key == here).pack(side="left", padx=(0, px(self, 6)))
         back = self.backend.trip().return_date
         self._button(self.top, f"Back on {_day(back)}" if back else "Set return date",
-                     self._pick_date, "date").pack(side="right")
+                     self.pick_return_date, "date").pack(side="right")
 
     def _build_trip(self):
         trip = self.backend.trip()
@@ -536,9 +555,12 @@ class HandheldApp(tk.Frame):
         ])
         self.set_focus(self._overlay_items[0])
 
-    def _pick_date(self) -> None:
-        self.pick_date("When are you back?", self.backend.trip().return_date,
-                       lambda day: self._run(self.backend.set_return_date, day))
+    def pick_return_date(self) -> None:
+        current = self.backend.trip().return_date
+        clear = ("No date", lambda: self._run(self.backend.set_return_date, None))
+        self.pick_date("When are you back?", current,
+                       lambda day: self._run(self.backend.set_return_date, day),
+                       extra=clear if current else None)
 
     def pick_date(self, title: str, current: Optional[date], then: Callable[[date], None], *,
                   minimum: Optional[date] = date.min, maximum: Optional[date] = None,
@@ -590,7 +612,19 @@ class HandheldApp(tk.Frame):
         table.pack(fill="both", expand=True, pady=(px(self, 8), 0))
         self._overlay_items.insert(0, table)
         self.update_idletasks()
-        self.set_focus(table if on_pick or table.overflows else self._overlay_items[1])
+        cut = any(table.cut_off(i) for i in range(len(table.rows)))
+        if cut:
+            full = wrapped(card, "", fg=THEME.text_secondary)
+            full.pack(side="bottom", fill="x", before=table, pady=(px(self, 8), 0))
+
+            def show_full() -> None:
+                row = table.rows[table.index]
+                full.configure(text="\n".join(cell[0] for cell in row)
+                               if table.cut_off(table.index) else "")
+
+            table.on_select = show_full
+            show_full()
+        self.set_focus(table if on_pick or cut or table.overflows else self._overlay_items[1])
 
     def browse(self, title: str, then: Callable[[str], None], *,
                suffixes: Sequence[str] = (), start: str = "") -> None:
@@ -627,16 +661,41 @@ class HandheldApp(tk.Frame):
                     message=folder, on_pick=pick, buttons=buttons)
 
     def show_progress(self, message: str, done: int, total: int) -> None:
-        """Call again to update. B does nothing here, so a run is not stopped by accident."""
+        """Call again to update. B does not stop a run."""
         text = f"{message}\n{done} of {total} done" if total else message
-        if self._overlay_kind == "progress":
+        if self._overlay_kind != "progress":
+            card = self._open_overlay("progress", "Working")
+            self._progress = wrapped(card, text)
+            self._progress.pack(fill="x")
+            self._stopping = False
+            self._progress_card, self._stop_row = card, None
+            self._progress_buttons()
+        elif not self._stopping:
             self._progress.configure(text=text)
-            return
-        card = self._open_overlay("progress", "Working")
-        self._progress = wrapped(card, text)
-        self._progress.pack(fill="x")
-        self._overlay_buttons(card, [("Stop", lambda: self._run(self.backend.stop))])
+
+    def _progress_buttons(self, asking: bool = False) -> None:
+        if self._stop_row is not None:
+            self._stop_row.destroy()
+        self._overlay_items, self.focused, self._asking = [], None, asking
+        choices = ([("Keep going", self._progress_buttons), ("Stop", self._stop_run)] if asking
+                   else [("Stop", lambda: self._progress_buttons(True))])
+        self._stop_row = tk.Frame(self._progress_card, bg=THEME.bg_surface)
+        self._stop_row.pack(fill="x")
+        if asking:
+            wrapped(self._stop_row, "Stop the run? The games not started yet are left.",
+                    font=BOLD).pack(fill="x", pady=(px(self, 10), 0))
+        self._overlay_buttons(self._stop_row, choices)
+        self.hints.configure(text="D-pad  Move      A  Select      B  Keep going" if asking
+                             else _HINTS["progress"])
         self.set_focus(self._overlay_items[0])
+
+    def _stop_run(self) -> None:
+        self._stopping = True
+        self._stop_row.destroy()
+        self._overlay_items, self.focused, self._asking = [], None, False
+        self._progress.configure(text="Stopping after this game\u2026")
+        self.hints.configure(text="")
+        self._run(self.backend.stop)
 
     def hide_progress(self) -> None:
         if self._overlay_kind == "progress":

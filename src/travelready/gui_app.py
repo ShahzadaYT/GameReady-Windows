@@ -1,9 +1,13 @@
 """The window: one handheld screen set over the real engines."""
 from __future__ import annotations
 
+import hashlib
+import os
+import sys
 import tkinter as tk
 
 from . import __version__
+from .apppaths import data_dir
 
 #: Pixels per inch at 100% Windows display scaling.
 BASE_DPI = 96.0
@@ -45,6 +49,7 @@ def build(root: tk.Tk, backend=None, *, gamepad=None):
     root.geometry(f"{width}x{height}+0+0")
     app = HandheldApp(root, backend, gamepad=gamepad)
     app.pack(fill="both", expand=True)
+    root.report_callback_exception = lambda _type, exc, _trace: app.failed(exc)
     backend.attach(app)
 
     def close() -> None:
@@ -63,9 +68,44 @@ def build(root: tk.Tk, backend=None, *, gamepad=None):
     return app
 
 
+_held: list = []           # the mutex handle lives as long as the process
+
+
+def already_running() -> bool:
+    """Whether another window already uses this data folder."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    folder = os.path.normcase(str(data_dir())).encode("utf-8")
+    _held.append(kernel32.CreateMutexW(None, False,
+                                       "Local\\TravelReady-" + hashlib.sha1(folder).hexdigest()))
+    return ctypes.get_last_error() == 183       # ERROR_ALREADY_EXISTS
+
+
+def show_running() -> None:
+    """Bring the window that is already open to the front."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowW.restype = wintypes.HWND
+    window = user32.FindWindowW(None, f"TravelReady {__version__}")
+    if window:
+        user32.ShowWindow(wintypes.HWND(window), 9)          # restore if minimised
+        user32.SetForegroundWindow(wintypes.HWND(window))
+
+
 def launch_gui() -> int:
     from .ui.gamepad import GamepadPoller
 
+    if already_running():
+        show_running()
+        return 0
     enable_dpi_awareness()                      # before Tk reads the display's DPI
     root = tk.Tk()
     build(root, gamepad=GamepadPoller())

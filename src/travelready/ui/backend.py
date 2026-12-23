@@ -70,7 +70,7 @@ class EngineBackend:
         if self.load_message.startswith("Library corrupt"):
             kept = ("The old file was kept." if "backed up to" in self.load_message else
                     "It could not be copied: close TravelReady and copy games.json first.")
-            self.damaged = f"{self.load_message}\n\n{kept} The list starts empty."
+            self.damaged = f"The file games.json is damaged. {kept} The list starts empty."
         self.state.set_entries(entries)
 
     # -- wiring --------------------------------------------------------------
@@ -88,8 +88,10 @@ class EngineBackend:
         self._events.put(job)
 
     def _pump(self) -> None:
-        self.drain()
-        self.app.after(100, self._pump)
+        try:
+            self.drain()
+        finally:
+            self.app.after(100, self._pump)
 
     def drain(self) -> None:
         while True:
@@ -97,8 +99,14 @@ class EngineBackend:
                 job = self._events.get_nowait()
             except queue.Empty:
                 break
-            job()
+            self._safely(job)
         self.runner.pump()          # after the progress messages, so the result wins
+
+    def _safely(self, job: Callable, *args) -> None:
+        try:
+            job(*args)
+        except Exception as exc:    # one broken update must not freeze the window
+            self.app.failed(exc)
 
     @property
     def busy(self) -> bool:
@@ -116,18 +124,22 @@ class EngineBackend:
         def failed(task) -> None:
             self.app.hide_progress()
             self._try_save()
-            self.app.dialog(f"{title} failed", str(task.error_summary))
+            reason = getattr(task.error, "strerror", None) or str(task.error)
+            if not isinstance(task.error, (OSError, tx.TransactionError)):
+                reason = "The details are in error.log in the data folder."
+                self.app.failed(task.error)
+            self.app.dialog(f"{title} did not work", reason)
 
         def stopped(task) -> None:
             self.app.hide_progress()
             if task.result is not None:
-                done(task.result)
+                self._safely(done, task.result)
             else:
                 self.app.refresh()
 
         def succeeded(task) -> None:
             self.app.hide_progress()
-            done(task.result)
+            self._safely(done, task.result)
 
         self.cancel_event.clear()
         self.app.show_progress(title, 0, total)
@@ -354,10 +366,13 @@ class EngineBackend:
         backup = next((b for b in tx.list_backups() if b.backup_path == backup_id), None)
         if backup is None:
             return "That backup is no longer there."
-        entry = next((e for e in self.state.entries if e.name == backup.game_name), None)
+        entries = [e for e in self.state.entries if e.name == backup.game_name]
+        if not entries:             # unknown counts as protected
+            return (f"{backup.game_name or 'This game'} is no longer in your list, so its "
+                    "protection cannot be checked. Add it again, then restore.")
 
         def work():
-            if entry is not None:
+            for entry in entries:
                 problems = tx.check_preconditions(entry, None, backup.original_path)
                 if problems:
                     raise tx.TransactionError(" ".join(problems))
@@ -624,6 +639,14 @@ class EngineBackend:
     def _add_game(self) -> None:
         def chosen(path: str) -> None:
             folder = os.path.dirname(path)
+            program = os.path.normcase(os.path.normpath(path))
+            known = next((e for e in self.state.entries if e.exe_path
+                          and os.path.normcase(os.path.normpath(e.exe_path)) == program), None)
+            if known:
+                self._mark([known], classification.OVERRIDE_GAME)
+                self.app.refresh()
+                self.app.dialog("Added", f"{known.name} is already in your list.")
+                return
             entry = GameEntry(
                 name=os.path.basename(folder) or Path(path).stem,
                 launcher=discovery.infer_launcher_from_path(path), source="manual",
@@ -701,7 +724,7 @@ class EngineBackend:
         def done(report) -> None:
             self.app.choose(
                 "Diagnostics",
-                [(f.name, f"{f.status}: {f.detail}") for f in report.findings],
+                [(f.name, _finding(f)) for f in report.findings],
                 message=f"TravelReady {__version__}. Data: {data_dir()}",
                 columns=(0.0, 0.34))
 
@@ -742,9 +765,7 @@ class EngineBackend:
                     ("Import a library file", self._import),
                     ("Export the library", self._export))
         if where == "tools":
-            return (("Set the return date", lambda: self.app.pick_date(
-                        "When are you back?", offline.Trip.load().return_date,
-                        lambda d: self._run_then_refresh(lambda: self.set_return_date(d)))),
+            return (("Set the return date", self.app.pick_return_date),
                     ("Xbox offline permissions: since when",
                      lambda: self._ask_xbox_date(self.app.refresh)),
                     ("Start one game per store (sign-in check)", lambda: self._confirm_start(
@@ -766,6 +787,8 @@ class EngineBackend:
                 for entry in entries:
                     entry.last_result = value
                     entry.offline_failed_at = ""
+                    if value == lt.STATUS_FAIL:
+                        entry.offline_verified_at = ""
                     if not value:
                         entry.online_launch_at = entry.offline_verified_at = ""
                 self.state.invalidate_readiness()
@@ -786,9 +809,9 @@ class EngineBackend:
                 ("Open the ROG Ally Life guide in the browser",
                  lambda: webbrowser.open(rog_ally_life_search_url(identity.canonical_title))))
 
-    def _run_then_refresh(self, action) -> None:
-        action()
-        self.app.refresh()
+def _finding(finding) -> str:
+    lead = {"WARN": "Check: ", "FAIL": "Problem: "}.get(finding.status, "")
+    return lead + (finding.detail or "OK")
 
 
 def _when(stamp: str) -> str:

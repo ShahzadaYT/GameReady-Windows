@@ -1,11 +1,19 @@
 """One test for each problem the full audit confirmed."""
 from __future__ import annotations
 
+import json
 import os
+import time
+from datetime import date, timedelta
 
 import pytest
 
+from travelready import cli, gui_app, launch_tester as lt, offline, prepare_run
 from travelready import textnorm
+from travelready.ui.widgets import RowList
+
+from test_backend import V040, open_app, press_on, wait, world  # noqa: F401  (fixtures)
+from test_handheld_screens import steer, ui  # noqa: F401  (fixture)
 
 
 def test_a_file_held_open_for_a_moment_is_still_saved(tmp_path, monkeypatch):
@@ -20,3 +28,168 @@ def test_a_file_held_open_for_a_moment_is_still_saved(tmp_path, monkeypatch):
     monkeypatch.setattr(textnorm.os, "replace", busy)
     textnorm.atomic_write(tmp_path / "f.json", "new")
     assert (tmp_path / "f.json").read_text() == "new"
+
+
+def words(widget):
+    """Every text on screen below ``widget``."""
+    found = []
+    for child in widget.winfo_children():
+        if "text" in child.keys():
+            found.append(str(child.cget("text")))
+        found.append(words(child))
+    return " ".join(found)
+
+
+def spin(app, seconds):
+    end = time.time() + seconds
+    while time.time() < end:
+        app.update()
+        time.sleep(0.02)
+
+
+def test_one_bad_poll_does_not_end_the_controller(ui):  # noqa: F811
+    app, _ = ui
+
+    class Pad:
+        calls = 0
+
+        def poll_pressed(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("driver went away")
+            return set()
+
+    app.gamepad = Pad()
+    app._poll()
+    spin(app, 0.5)
+    assert app.gamepad.calls > 2
+    assert "Something went wrong" in words(app)
+
+
+def test_one_bad_message_does_not_freeze_the_progress(world, open_app):  # noqa: F811
+    app, backend = open_app()
+    ran = []
+    backend.post(lambda: 1 / 0)
+    backend.post(lambda: ran.append(1))
+    backend._pump()
+    assert ran and "Something went wrong" in words(app)
+    assert "ZeroDivision" not in words(app)
+    ran.clear()
+    backend.post(lambda: ran.append(1))
+    spin(app, 0.4)
+    assert ran
+
+
+def test_stop_asks_first_and_says_it_is_stopping(ui):  # noqa: F811
+    app, backend = ui
+    app.show_progress("[1/100] Signal Fox", 0, 100)
+    app.press("A")
+    assert ("stop",) not in backend.calls
+    assert app.focused.key == "dialog:Keep going"
+    app.show_progress("[2/100] Iron Orchard", 1, 100)          # the run goes on meanwhile
+    assert app.focused.key == "dialog:Keep going" and "Stop the run?" in words(app)
+    app.press("A")
+    assert ("stop",) not in backend.calls and app.focused.key == "dialog:Stop"
+    app.press("A")
+    app.press("B")                                             # B also keeps going
+    assert ("stop",) not in backend.calls
+    app.press("A")
+    steer(app, "dialog:Stop")
+    app.press("A")
+    assert backend.calls[-1] == ("stop",)
+    assert "Stopping after this game" in words(app)
+    app.show_progress("Closing Iron Orchard", 1, 100)
+    assert "Stopping after this game" in words(app)
+
+
+def test_a_cut_off_row_can_be_read_in_full(ui):  # noqa: F811
+    app, _ = ui
+    long = "The settings file could not be found. " * 8 + "END"
+    app.choose("Optimise", [("Alpha", "Changed"), ("Beta", long)], columns=(0.0, 0.34))
+    app.press("DPAD_DOWN")
+    assert long in words(app)
+
+
+def test_a_second_copy_does_not_start(world, monkeypatch):  # noqa: F811
+    assert gui_app.already_running() is False
+    assert gui_app.already_running() is True
+    monkeypatch.setattr(gui_app, "show_running", lambda: None)
+    monkeypatch.setattr(gui_app.tk, "Tk", lambda: pytest.fail("opened a second window"))
+    assert gui_app.launch_gui() == 0
+
+
+def test_a_backup_of_a_game_no_longer_listed_is_not_restored(world, open_app,  # noqa: F811
+                                                            monkeypatch):
+    from travelready.optimiser import transaction as tx
+
+    tmp, _, _ = world
+    target = tmp / "game.ini"
+    target.write_text("old", encoding="utf-8")
+    backup = tx.create_backup(str(target), "A game that was removed")
+    monkeypatch.setattr(tx, "list_backups", lambda *a: [backup])
+    target.write_text("new", encoding="utf-8")
+    app, backend = open_app()
+    message = backend.restore_backup(backup.backup_path)
+    wait(app, lambda: not backend.busy)
+    assert "no longer in your list" in message
+    assert target.read_text(encoding="utf-8") == "new"
+
+
+def test_the_same_program_added_twice_is_one_game(world, open_app, monkeypatch):  # noqa: F811
+    tmp, _, _ = world
+    exe = tmp / "Some Game" / "some.exe"
+    app, backend = open_app()
+    monkeypatch.setattr(app, "browse", lambda title, then, **kw: then(str(exe)))
+    before = len(backend.state.entries)
+    backend._add_game()
+    app.press("B")
+    backend._add_game()
+    assert len(backend.state.entries) == before + 1
+    assert "already in your list" in words(app)
+
+
+def test_marked_as_not_started_is_no_longer_proven(world, open_app):  # noqa: F811
+    app, backend = open_app()
+    identity = backend.state.identities[0]
+    entry = identity.best_installation().entry
+    entry.online_launch_at = entry.offline_verified_at = lt._now_iso()
+    entry.last_result = "PASS"
+    marks = dict(backend.actions("game", identity.key))
+    marks["Mark: it did not start"]()
+    assert offline.evaluate(entry).status == offline.NEEDS_YOU
+    assert "FAIL" not in offline.evaluate(entry).reason
+    marks["Mark: it started for me"]()
+    assert offline.evaluate(entry).status == offline.LAUNCHED
+
+
+def test_the_return_date_can_be_cleared_from_the_top_bar(world, open_app):  # noqa: F811
+    offline.set_trip(return_date=(date.today() + timedelta(days=5)).isoformat())
+    app, backend = open_app()
+    press_on(app, "date")
+    press_on(app, "dialog:No date")
+    assert offline.Trip.load().return_date is None
+
+
+@pytest.mark.parametrize("command", ["status", "report"])
+def test_the_command_line_uses_the_five_statuses(world, capsys, command):  # noqa: F811
+    assert cli.main([command]) == 0
+    out = capsys.readouterr().out
+    assert "Needs you" in out and "NOT READY" not in out and "UNTESTED" not in out
+
+
+def test_a_stop_reason_that_ends_in_a_full_stop_is_not_doubled(world):  # noqa: F811
+    run = prepare_run.PrepareRun(planned=["a"], status="interrupted", stop_reason="No internet.")
+    assert ".." not in prepare_run.render_run_report(run, [])
+
+
+def test_errors_are_said_in_plain_words(world, open_app):  # noqa: F811
+    _, data, _ = world
+    app, backend = open_app()
+    backend._task("Restoring", lambda: (_ for _ in ()).throw(KeyError("x")), lambda r: None)
+    wait(app, lambda: not backend.busy)
+    spin(app, 0.3)
+    assert "Restoring did not work" in words(app) and "KeyError" not in words(app)
+    (data / "games.json").write_text("{ broken", encoding="utf-8")
+    app, backend = open_app()
+    spin(app, 0.6)
+    assert "could not be read" in words(app) and "Expecting" not in words(app)

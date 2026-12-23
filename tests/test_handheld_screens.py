@@ -148,6 +148,8 @@ def test_progress_is_not_stopped_by_b(ui):
     app.press("B")
     app.press("RB")
     assert app.screen == "trip" and app.focused.key == "dialog:Stop"
+    app.press("A")                                  # asks first
+    app.press("DPAD_RIGHT")
     app.press("A")
     assert backend.calls == [("stop",)]
     app.hide_progress()
