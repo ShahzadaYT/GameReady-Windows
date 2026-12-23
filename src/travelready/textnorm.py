@@ -140,7 +140,8 @@ def atomic_write_bytes(path, payload: bytes) -> None:
 # --------------------------------------------------------------------------
 
 #: Matches a Windows user profile directory, capturing the account name.
-_USER_HOME = re.compile(r"([A-Za-z]:\\Users\\)([^\\/:*?\"<>|\r\n]+)",
+# A drive or a network share: \\server\Users\name identifies a person too.
+_USER_HOME = re.compile(r"((?:[A-Za-z]:|\\\\[^\\/\r\n]+)\\Users\\)([^\\/:*?\"<>|\r\n]+)",
                         re.IGNORECASE)
 _POSIX_HOME = re.compile(r"(/home/)([^/\s:]+)")
 

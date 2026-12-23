@@ -268,7 +268,9 @@ def test_transaction_logging_failure_preserves_original_exception(tmp_path):
 
 def test_rollback_failure_propagates_from_apply_plan(tmp_path):
     """When post-write verification fails and rollback fails, CriticalRestoreError propagates."""
-    cfg = tmp_path / "GameUserSettings.ini"
+    # Under AppData so the safety gate accepts it wherever the temp folder is.
+    cfg = tmp_path / "AppData" / "Local" / "GameUserSettings.ini"
+    cfg.parent.mkdir(parents=True)
     cfg.write_text(SAMPLE_INI, encoding="utf-8")
 
     entry = GameEntry(name="TestGame", install_dir=str(tmp_path))

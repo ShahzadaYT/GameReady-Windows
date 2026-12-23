@@ -137,7 +137,8 @@ def test_missing_unreal_config_reports_config_not_found(tmp_path):
 
 def test_supported_unreal_profile_generates_applicable_plan(tmp_path):
     """When GameUserSettings.ini exists and settings differ, CHANGES_AVAILABLE is reported."""
-    ini_dir = tmp_path / "Saved" / "Config" / "WindowsNoEditor"
+    # Under AppData so the safety gate accepts it wherever the temp folder is.
+    ini_dir = tmp_path / "AppData" / "Local" / "Saved" / "Config" / "WindowsNoEditor"
     ini_dir.mkdir(parents=True)
     ini_file = ini_dir / "GameUserSettings.ini"
     ini_file.write_bytes(SAMPLE_UNREAL_INI.encode("utf-8"))

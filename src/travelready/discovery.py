@@ -1116,7 +1116,7 @@ def _gog_manifest_exe_and_version(install_dir: str, title: str) -> Tuple[Optiona
         rel = str(task.get("path") or "").strip()
         if not rel:
             continue
-        candidate = root / rel
+        candidate = root / rel.replace("\\", "/")
         if candidate.is_file():
             return str(candidate), build_id, ver_src
     return "", build_id, ver_src

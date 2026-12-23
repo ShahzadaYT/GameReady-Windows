@@ -219,7 +219,7 @@ def test_locator_rejects_missing_env_traversal_and_protected_roots(tmp_path):
     assert expand_locator_template(r"%LOCALAPPDATA%\..\Windows\System32\bad.ini", env={"LOCALAPPDATA": str(tmp_path)}) is None
     assert expand_locator_template(r"C:\Windows\System32\drivers\etc\hosts.ini") is None
 
-    local = str(tmp_path / "Users" / "Player" / "AppData" / "Local")
+    local = r"C:\Users\Player\AppData\Local"
     ok = expand_locator_template(
         r"%LOCALAPPDATA%\CD Projekt Red\Cyberpunk 2077\UserSettings.json",
         env={"LOCALAPPDATA": local},
