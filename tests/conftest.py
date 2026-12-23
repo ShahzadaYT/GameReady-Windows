@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -19,7 +21,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 # is not a true account of the run, so an unexercised GUI is reported loudly,
 # with the command that fixes it.
 
-_GUI_MODULES = ("test_gui.py", "test_gui_regressions.py")
+_GUI_MODULES = ("test_gui.py", "test_gui_regressions.py", "test_gui_scaling.py")
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):
@@ -46,3 +48,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
     write("Run them with:")
     write("    PYTHONPATH=src xvfb-run -a python3.12 -m pytest tests/")
     write("")
+
+
+@pytest.fixture(autouse=True)
+def _no_remembered_probes():
+    """Probe answers are cached for seconds; one test must not answer another."""
+    from travelready.discovery import clear_start_apps_cache
+    from travelready.launchers import forget_presence
+
+    clear_start_apps_cache()
+    forget_presence()
+    yield

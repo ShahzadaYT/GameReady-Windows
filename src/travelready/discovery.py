@@ -179,14 +179,25 @@ def is_launcher_infrastructure(path: str) -> bool:
 # windows helpers (all read-only)
 # --------------------------------------------------------------------------
 
-def _run_with_status(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> tuple[bool, str]:
+def _run_checked(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> Optional[str]:
+    """The command's output, or ``None`` when it did not answer.
+
+    ``""`` is a command that ran and printed nothing. Where the difference is
+    the answer, "cannot determine" must not read as "nothing there".
+    """
     try:
         proc = subprocess.run(list(cmd), capture_output=True,
                               timeout=timeout, creationflags=_NO_WINDOW)
-        stdout_text = proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
-        return (proc.returncode == 0), stdout_text
     except (OSError, subprocess.SubprocessError):
-        return False, ""
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
+
+
+def _run_with_status(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> tuple[bool, str]:
+    out = _run_checked(cmd, timeout)
+    return out is not None, out or ""
 
 
 def _run(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> str:
@@ -428,6 +439,11 @@ def clear_xbox_cache() -> None:
     clear_start_apps_cache()
 
 
+_START_APPS_SCRIPT = (
+    "Get-StartApps | ForEach-Object { Write-Output ($_.Name + '|' + $_.AppID) }"
+)
+
+
 def get_start_apps(max_age: float = _START_APPS_CACHE_TTL) -> List[Tuple[str, str]]:
     """``(name, AppUserModelID)`` pairs from Windows application registration.
 
@@ -446,7 +462,7 @@ def get_start_apps(max_age: float = _START_APPS_CACHE_TTL) -> List[Tuple[str, st
             return list(cached_result)
 
     ok, out = _powershell_with_status(
-        "Get-StartApps | ForEach-Object { Write-Output ($_.Name + '|' + $_.AppID) }",
+        _START_APPS_SCRIPT,
         timeout=60,
     )
     _START_APPS_HEALTHY = ok
@@ -454,8 +470,20 @@ def get_start_apps(max_age: float = _START_APPS_CACHE_TTL) -> List[Tuple[str, st
         # Failure or timeout: do not cache failure as a valid empty response
         return []
     result = parse_start_apps(out)
-    _START_APPS_CACHE = (now, list(result))
+    if result:  # an empty answer is cheap to ask again and never worth pinning
+        _START_APPS_CACHE = (now, list(result))
     return result
+
+
+def start_apps_probe() -> Optional[List[Tuple[str, str]]]:
+    """:func:`get_start_apps`, or ``None`` when PowerShell did not answer.
+
+    For questions where an empty list is itself the answer, such as whether
+    the Xbox app is installed: a timeout or a failed PowerShell is "cannot
+    determine", never "not installed".
+    """
+    apps = get_start_apps()
+    return apps if is_start_apps_healthy() else None
 
 
 def parse_start_apps(output: str) -> List[Tuple[str, str]]:

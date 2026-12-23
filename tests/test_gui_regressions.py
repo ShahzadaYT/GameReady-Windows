@@ -9,6 +9,7 @@ from __future__ import annotations
 import shutil
 import time
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -327,12 +328,18 @@ def test_ctrl_a_does_not_hijack_typing_in_the_search_box(app):
     app.search_box_focus = None
     entry = app.search_box
     assert entry is not None
-    entry.focus_force()
-    app.root.update()
-    event = type("Event", (), {"widget": entry})()
-    result = app._on_ctrl_a(event)
+    # Pass the key event rather than relying on focus_set(): Windows grants no
+    # keyboard focus to a window that is not in the foreground, as on CI.
+    result = app._on_ctrl_a(SimpleNamespace(widget=entry))
     assert result is None, "the entry must keep Ctrl+A"
     assert app.state.selection_count == 0
+
+
+def test_ctrl_a_in_the_game_list_selects_every_visible_game(app):
+    app._on_select_none()
+    result = app._on_ctrl_a(SimpleNamespace(widget=app.tree))
+    assert result == "break"
+    assert app.state.selection_count == len(app.tree.get_children())
 
 
 # -- search, filter, empty states -------------------------------------------
@@ -650,11 +657,17 @@ def test_copying_diagnostics_puts_them_on_the_clipboard(app):
     assert "a log line" in app.root.clipboard_get()
 
 
+# An account no test host will have. The diagnostics header also carries the
+# real data folder, and pytest names its temp folder after the real account
+# (pytest-of-<account>), so asserting on a real name fails on that machine.
+ACCOUNT = "ExampleAccount7"
+
+
 def test_diagnostics_do_not_name_the_windows_account(app):
-    r"""Paths identify a person: C:\Users\SHAHZ\... must not be shared."""
-    app._log(r"Read C:\Users\SHAHZ\AppData\Local\TravelReady\games.json")
+    r"""Paths identify a person: C:\Users\<account>\... must not be shared."""
+    app._log(rf"Read C:\Users\{ACCOUNT}\AppData\Local\TravelReady\games.json")
     text = app.diagnostics_text()
-    assert "SHAHZ" not in text
+    assert ACCOUNT not in text
     assert "%USERNAME%" in text
     assert "AppData" in text, "the path must stay useful"
 
@@ -671,12 +684,12 @@ def test_saving_diagnostics_writes_the_redacted_text(app, tmp_path, monkeypatch)
     import travelready.gui_app as gui_app
 
     target = tmp_path / "diag.txt"
-    app._log(r"path C:\Users\SHAHZ\thing.json")
+    app._log(rf"path C:\Users\{ACCOUNT}\thing.json")
     monkeypatch.setattr(gui_app.filedialog, "asksaveasfilename",
                         lambda **kw: str(target))
     app._on_save_log()
     written = target.read_text(encoding="utf-8")
-    assert "SHAHZ" not in written
+    assert ACCOUNT not in written
     assert "%USERNAME%" in written
 
 
@@ -892,3 +905,57 @@ def test_a_short_preview_list_has_no_tail():
 
     text = _preview_list(["One", "Two"])
     assert "more" not in text
+
+
+# -- the Not counted tab --------------------------------------------------------
+#
+# A game needs positive evidence to be counted. Everything else is listed here
+# with its reason, and the user can count it, or stop counting a game.
+
+def _uncounted_names(app):
+    return {app.uncounted_tree.item(iid, "text")
+            for iid in app.uncounted_tree.get_children()}
+
+
+def test_windows_tools_are_listed_as_not_counted_not_as_games(app):
+    game_titles = {i.canonical_title for i in app.identities}
+    uncounted = _uncounted_names(app)
+    for name in ("Command Prompt", "Task Manager", "RecoveryDrive", "Windows PowerShell"):
+        assert name in uncounted
+        assert name not in game_titles
+
+
+def test_every_not_counted_entry_shows_why(app):
+    for iid in app.uncounted_tree.get_children():
+        assert app.uncounted_tree.set(iid, "reason"), app.uncounted_tree.item(iid, "text")
+
+
+def test_counting_an_entry_as_a_game_moves_it_and_survives_a_restart(app, dialogs):
+    from travelready.library import load_library
+
+    rows = [iid for iid in app.uncounted_tree.get_children()
+            if app.uncounted_tree.item(iid, "text") == "Play Dispatch"]
+    assert rows, "Play Dispatch has no game files here, so it starts uncounted"
+    app.uncounted_tree.selection_set(rows)
+    app._on_count_as_game()
+    app.root.update()
+    assert "Play Dispatch" in {i.canonical_title for i in app.identities}
+    assert "Play Dispatch" not in _uncounted_names(app)
+    saved, _ = load_library(app._library_path())
+    assert any(e.name == "Play Dispatch" and e.category_override == "game" for e in saved)
+
+
+def test_not_counting_a_selected_game_moves_it_the_other_way(app, dialogs):
+    target = next(iid for iid, ident in app.iid_to_identity.items()
+                  if ident.canonical_title == "Metro 2033")
+    app.tree.selection_set([target])
+    app._on_dont_count_selected()
+    app.root.update()
+    assert "Metro 2033" not in {i.canonical_title for i in app.identities}
+    assert "Metro 2033" in _uncounted_names(app)
+
+
+def test_counting_with_nothing_selected_explains_itself(app, dialogs):
+    app.uncounted_tree.selection_set(())
+    app._on_count_as_game()
+    assert dialogs["info"] and "Not counted list" in dialogs["info"][-1][1]

@@ -56,7 +56,8 @@ from .library import (
     GameEntry, as_path, effective_launch_method, effective_launch_target,
     is_pseudo_path,
 )
-from .processes import IS_WINDOWS, ProcessTable, default_table
+from .processes import IS_WINDOWS, ProcInfo, ProcessTable, default_table
+from .textnorm import leaf
 
 # --------------------------------------------------------------------------
 # constants (values preserved from the shipped build unless noted)
@@ -536,8 +537,16 @@ def build_detection_plan(entry: GameEntry) -> DetectionPlan:
 
 
 def _candidate_pids(table: ProcessTable, plan: DetectionPlan, pre_existing: set,
-                    launcher_pid: Optional[int]) -> tuple[List[int], str]:
-    """New PIDs that plausibly are the game, plus how they were identified."""
+                    launcher: Optional[ProcInfo]) -> tuple[List[int], str]:
+    """New PIDs that plausibly are the game, plus how they were identified.
+
+    ``launcher`` is the process this test started. Its children, or the
+    process itself, count only while it is still that process: once its PID
+    is reused, the new owner's children are not the game.
+    """
+    launcher_pid = launcher.pid if launcher is not None else None
+    launcher_alive = table.same_process(launcher)
+
     def _clean(pids):
         return [p for p in pids
                 if p not in pre_existing
@@ -549,7 +558,7 @@ def _candidate_pids(table: ProcessTable, plan: DetectionPlan, pre_existing: set,
         hits = _clean(table.pids_by_names(plan.process_names))
         if hits:
             return sorted(hits), VERIFIED_BY_NAME
-    if launcher_pid is not None:
+    if launcher_alive:
         hits = _clean(table.children(launcher_pid))
         if hits:
             return sorted(hits), VERIFIED_BY_CHILD
@@ -557,7 +566,7 @@ def _candidate_pids(table: ProcessTable, plan: DetectionPlan, pre_existing: set,
         hits = _clean(table.pids_under(plan.install_dir))
         if hits:
             return sorted(hits), VERIFIED_BY_INSTALL_DIR
-    if plan.track_launched_pid and launcher_pid is not None and table.alive(launcher_pid):
+    if plan.track_launched_pid and launcher_alive:
         if not table.is_launcher_infra(launcher_pid):
             return [launcher_pid], VERIFIED_BY_LAUNCHED_PID
     return [], VERIFIED_NONE
@@ -763,18 +772,25 @@ def _run_test_locked(
         else "LAUNCHER_STARTED (handed to the shell; no trackable pid).")
     if effective_launch_method(entry) == METHOD_EXE:
         result.launcher_started = True
+    # What this test started, by identity rather than by PID alone: Windows
+    # reuses PIDs, so the number alone could later name an unrelated program.
+    table.invalidate()
+    launcher_ref = _reference(table, launcher_pid, leaf(entry.exe_path)
+                              if effective_launch_method(entry) == METHOD_EXE else "")
 
     # -- detection loop ---------------------------------------------------
     deadline = t_start + lt
     ea_infra_seen = False
     ea_warned = False
     game_pid: Optional[int] = None
+    game_ref: Optional[ProcInfo] = None
     verified_by = VERIFIED_NONE
 
     while clock() < deadline:
+        launcher_ref = _completed(table, launcher_ref)
         if stopped():
             emit_phase("closing")
-            _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep,
+            _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep,
                      plan=plan, pre_existing=pre_existing, clock=clock,
                      exit_timeout=exit_timeout)
             emit_phase("stopped")
@@ -794,9 +810,10 @@ def _run_test_locked(
                 log(f"EA App infrastructure not detected within "
                     f"{EA_LAUNCHER_PHASE_TIMEOUT:.0f}s — it may still be starting.")
 
-        pids, how = _candidate_pids(table, plan, pre_existing, launcher_pid)
+        pids, how = _candidate_pids(table, plan, pre_existing, launcher_ref)
         if pids:
             game_pid, verified_by = pids[0], how
+            game_ref = table.info(game_pid)
             break
         sleep(POLL_INTERVAL)
 
@@ -804,23 +821,25 @@ def _run_test_locked(
     if game_pid is None:
         late_deadline = clock() + LATE_START_GRACE
         while clock() < late_deadline:
+            launcher_ref = _completed(table, launcher_ref)
             if stopped():
                 emit_phase("closing")
-                _cleanup(result, table, None, launcher_pid, cleanup, log, sleep,
+                _cleanup(result, table, None, launcher_ref, cleanup, log, sleep,
                          plan=plan, pre_existing=pre_existing, clock=clock,
                          exit_timeout=exit_timeout)
                 emit_phase("stopped")
                 return finish(STATUS_STOPPED, OUTCOME_STOPPED)
-            pids, how = _candidate_pids(table, plan, pre_existing, launcher_pid)
+            pids, how = _candidate_pids(table, plan, pre_existing, launcher_ref)
             if pids:
                 game_pid, verified_by = pids[0], how
+                game_ref = table.info(game_pid)
                 log(f"Game process appeared after the detection window closed.")
                 result.game_process_detected = True
                 result.pid = game_pid
                 result.verified_by = how
                 result.time_to_launch = round(clock() - t_start, 2)
                 emit_phase("closing")
-                _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep,
+                _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep,
                          plan=plan, pre_existing=pre_existing, clock=clock,
                          exit_timeout=exit_timeout)
                 return finish(STATUS_TIMEOUT, OUTCOME_LATE_START, STAGE_TIMEOUT)
@@ -840,7 +859,7 @@ def _run_test_locked(
             log(f"STAGE_TIMEOUT — game process "
                 f"'{', '.join(plan.process_names) or '?'}' never appeared within {lt:.0f}s.")
         emit_phase("closing")
-        _cleanup(result, table, None, launcher_pid, cleanup, log, sleep,
+        _cleanup(result, table, None, launcher_ref, cleanup, log, sleep,
                  plan=plan, pre_existing=pre_existing, clock=clock,
                  exit_timeout=exit_timeout)
         return finish(STATUS_TIMEOUT, outcome, STAGE_TIMEOUT)
@@ -871,15 +890,15 @@ def _run_test_locked(
     respawns = 0
     while clock() < validate_until:
         if stopped():
-            _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep)
+            _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep)
             return finish(STATUS_STOPPED, OUTCOME_STOPPED)
-        if not table.alive(game_pid):
+        if not table.same_process(game_ref):
             replacement = None
             if respawns < MAX_RESPAWNS:
                 # Give the game a moment to come back before calling it dead.
                 grace_until = min(clock() + RESPAWN_GRACE, validate_until + RESPAWN_GRACE)
                 while clock() <= grace_until:
-                    pids, how = _candidate_pids(table, plan, pre_existing, launcher_pid)
+                    pids, how = _candidate_pids(table, plan, pre_existing, launcher_ref)
                     live = [p for p in pids if p != game_pid]
                     if live:
                         replacement = (live[0], how)
@@ -890,6 +909,7 @@ def _run_test_locked(
             if replacement is not None:
                 respawns += 1
                 game_pid, verified_by = replacement
+                game_ref = table.info(game_pid)
                 result.pid = game_pid
                 result.respawns = respawns
                 result.verified_by = verified_by
@@ -901,13 +921,14 @@ def _run_test_locked(
             break
         sleep(POLL_INTERVAL)
 
-    result.child_pids = table.children(game_pid) if table.alive(game_pid) else []
+    game_running = table.same_process(game_ref)
+    result.child_pids = table.children(game_pid) if game_running else []
 
-    if table.alive(game_pid):
+    if game_running:
         result.game_survived = True
         log(f"GAME_SURVIVED — '{actual_name or game_pid}' still running after {vt:.0f}s. PASS.")
         emit_phase("closing")
-        _cleanup(result, table, game_pid, launcher_pid, cleanup, log, sleep,
+        _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep,
                  plan=plan, pre_existing=pre_existing, clock=clock,
                  exit_timeout=exit_timeout)
         outcome = OUTCOME_RESPAWNED if respawns else (
@@ -917,14 +938,42 @@ def _run_test_locked(
     result.game_survived = False
     log("Game process exited before the validation window elapsed. FAIL.")
     emit_phase("closing")
-    _cleanup(result, table, None, launcher_pid, cleanup, log, sleep,
+    _cleanup(result, table, None, launcher_ref, cleanup, log, sleep,
              plan=plan, pre_existing=pre_existing, clock=clock,
              exit_timeout=exit_timeout)
     return finish(STATUS_FAIL, OUTCOME_IMMEDIATE_EXIT, STAGE_GAME_FAILED)
 
 
-def _cleanup(result: TestResult, table: ProcessTable, game_pid: Optional[int],
-             launcher_pid: Optional[int], cleanup: bool,
+def _reference(table: ProcessTable, pid: Optional[int],
+               fallback_name: str = "") -> Optional[ProcInfo]:
+    """The identity of the process ``pid`` names now.
+
+    When it is already gone, or not yet in the table, only a known image name
+    can stand in. A reference with no name never matches anything, so nothing
+    it points at is followed or closed.
+    """
+    if pid is None:
+        return None
+    return table.info(pid) or ProcInfo(pid=pid, name=fallback_name)
+
+
+def _completed(table: ProcessTable, ref: Optional[ProcInfo]) -> Optional[ProcInfo]:
+    """``ref`` with its start time, once the process shows up in the table.
+
+    A process just started may not be listed yet, so its reference begins with
+    a name only. Without a start time a later process given the same PID and
+    name would match it; the first sighting fixes the identity.
+    """
+    if ref is None or ref.started:
+        return ref
+    current = table.info(ref.pid)
+    if current is not None and current.key == ref.key and current.started:
+        return current
+    return ref
+
+
+def _cleanup(result: TestResult, table: ProcessTable, game: Optional[ProcInfo],
+             launcher: Optional[ProcInfo], cleanup: bool,
              log: Callable[[str], None], sleep,
              plan: Optional[DetectionPlan] = None,
              pre_existing: Optional[set] = None,
@@ -932,29 +981,39 @@ def _cleanup(result: TestResult, table: ProcessTable, game_pid: Optional[int],
              exit_timeout: float = EXIT_CONFIRM_TIMEOUT) -> None:
     """Close what this test started — and only that — then confirm exit.
 
-    Terminates the detected game tree and the PID we created. Protected
-    processes are refused inside :mod:`travelready.processes`; survivors or
-    incomplete process tables set ``result.cleanup_ok = False`` and
-    ``result.halt_queue = True`` so the sequential queue halts safely.
+    Terminates the detected game tree and the process we created, each only
+    while it is provably still that process: a PID that now belongs to another
+    program is reported and left alone. Protected processes are refused inside
+    :mod:`travelready.processes`; survivors are reported rather than escalated
+    against. Survivors or an incomplete process table also set
+    ``result.halt_queue`` so the sequential queue halts safely.
     """
     if not cleanup:
         return
     result.cleanup_performed = True
     ok_all = True
     survivors: List[int] = []
-    for pid in [p for p in (game_pid, launcher_pid) if p is not None]:
-        if not table.alive(pid):
+    for ref in (game, launcher):
+        if ref is None:
             continue
-        ok, lines = table.terminate_tree(pid, GRACEFUL_WAIT, FORCE_WAIT, sleep=sleep)
+        if not table.same_process(ref):
+            now = table.info(ref.pid)
+            if now is not None:
+                log(f"PID {ref.pid} now belongs to another program ('{now.name}'), "
+                    f"not the one this test started; left alone.")
+            continue
+        ok, lines = table.terminate_tree(ref.pid, GRACEFUL_WAIT, FORCE_WAIT,
+                                         sleep=sleep, expected=ref)
         for line in lines:
             log(line)
         if not ok:
             ok_all = False
-            survivors.append(pid)
+            survivors.append(ref.pid)
 
     # Confirm all owned/matching newly spawned processes have exited before returning.
-    owned_pids = {p for p in (game_pid, launcher_pid) if p is not None}
-    attempted_pids = set(owned_pids)
+    # Held by identity: a reused PID is neither waited on nor closed.
+    owned = {r.pid: r for r in (game, launcher) if r is not None}
+    attempted_pids = set(owned)
     pre = pre_existing or set()
     deadline = clock() + max(0.0, exit_timeout)
     while True:
@@ -966,22 +1025,23 @@ def _cleanup(result: TestResult, table: ProcessTable, game_pid: Optional[int],
             )
             log(result.halt_reason)
             break
-        still_alive = [p for p in owned_pids if table.alive(p)]
+        still_alive = [p for p, r in owned.items() if table.same_process(r)]
         if plan is not None:
             extra, _ = _candidate_pids(table, plan, pre, None)
             for p in extra:
                 if p not in attempted_pids:
                     attempted_pids.add(p)
-                    owned_pids.add(p)
+                    owned[p] = table.info(p)
                     log(f"Closing newly spawned matching process {p} ({table.image_name_of(p)})")
-                    ok, lines = table.terminate_tree(p, GRACEFUL_WAIT, FORCE_WAIT, sleep=sleep)
+                    ok, lines = table.terminate_tree(p, GRACEFUL_WAIT, FORCE_WAIT,
+                                                     sleep=sleep, expected=owned[p])
                     for line in lines:
                         log(line)
                     if not ok:
                         ok_all = False
                         if p not in survivors:
                             survivors.append(p)
-                if table.alive(p) and p not in still_alive:
+                if table.same_process(owned.get(p)) and p not in still_alive:
                     still_alive.append(p)
         if not still_alive:
             break
@@ -996,7 +1056,7 @@ def _cleanup(result: TestResult, table: ProcessTable, game_pid: Optional[int],
     # If a shell/URI/shortcut launch never yielded a trackable game PID, we cannot
     # guarantee an asynchronous Gaming Services / AppsFolder launch isn't still starting.
     if (
-        game_pid is None
+        game is None
         and result.launch_method in (METHOD_URI, METHOD_SHELL, METHOD_SHORTCUT)
         and result.status != STATUS_STOPPED
     ):

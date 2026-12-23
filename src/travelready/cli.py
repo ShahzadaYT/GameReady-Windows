@@ -301,7 +301,7 @@ def cmd_launchers(args) -> int:
         print("Installed on this machine:")
         for key in ("steam", "xbox", "ea", "epic", "ubisoft", "gog", "battlenet"):
             adapter = launchers.ADAPTERS[key]
-            present = adapter.launcher_installed()
+            present = adapter.launcher_installed(refresh=True)
             mark = {True: "yes", False: "no", None: "unknown"}[present]
             print(f"  {adapter.display_name:<24}{mark}")
     else:
@@ -408,6 +408,37 @@ def cmd_import(args) -> int:
     merged, added, updated = merge_library_updates(existing, imported)
     save_library(merged, _library_path(args))
     print(f"{message} {added} new, {updated} updated.")
+    return 0
+
+
+_MARKS = {"game": classification.OVERRIDE_GAME,
+          "not-game": classification.OVERRIDE_NOT_GAME, "auto": ""}
+
+
+def cmd_mark(args) -> int:
+    """Count an entry as a game, or not, whatever classification decides."""
+    entries = _load(args)
+    needle = args.game.strip().lower()
+    matches = ([e for e in entries if e.name.strip().lower() == needle]
+               or [e for e in entries if needle in e.name.lower()])
+    names = sorted({e.name for e in matches})
+    if not matches:
+        print(f"Nothing in the library is called '{args.game}'. "
+              f"'travelready scan --explain' lists everything that was found.",
+              file=sys.stderr)
+        return 2
+    if len(names) > 1:
+        print(f"'{args.game}' matches {len(names)} entries. Use the full name:",
+              file=sys.stderr)
+        for name in names[:20]:
+            print(f"  {name}", file=sys.stderr)
+        return 2
+    for entry in matches:
+        classification.set_override(entry, _MARKS[args.mark_as])
+    save_library(entries, _library_path(args))
+    result = classification.classify_entry(matches[0])
+    verdict = "counted as a game" if result.is_game else "not counted as a game"
+    print(f"{names[0]}: {verdict} — {result.reason}")
     return 0
 
 
@@ -797,6 +828,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("path")
     p.set_defaults(func=cmd_import)
 
+    p = sub.add_parser("mark", help="count an entry as a game, or not")
+    p.add_argument("game", help="the entry's name, as 'scan --explain' or 'list' shows it")
+    p.add_argument("--as", dest="mark_as", required=True, choices=list(_MARKS),
+                   help="'auto' hands the decision back to TravelReady")
+    p.set_defaults(func=cmd_mark)
+
     settings = sub.add_parser("settings", help="game settings optimisation")
     ssub = settings.add_subparsers(dest="settings_command", required=True)
 
@@ -877,7 +914,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _write_utf8() -> None:
+    """Write UTF-8 whatever the Windows code page.
+
+    Reports use characters such as ✓, → and —. With output redirected to a
+    file or pipe, Python on Windows encodes with the ANSI code page (cp1252),
+    which has no ✓, and the packaged build ignores ``PYTHONIOENCODING``, so a
+    redirected ``doctor`` or ``scan`` stopped with ``UnicodeEncodeError``. The
+    windowed build has no stream at all when no console is attached; that is
+    left alone.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    _write_utf8()
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

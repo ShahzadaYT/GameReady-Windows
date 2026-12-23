@@ -34,7 +34,7 @@ import os
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, Iterable, List, Optional, Sequence
 
 IS_WINDOWS = sys.platform.startswith("win")
@@ -86,10 +86,40 @@ class ProcInfo:
     name: str = ""            # image name, e.g. "bf3.exe"
     exe_path: str = ""        # full path, may be "" when not readable
     ppid: int = 0
+    #: When the process started, as an opaque sortable integer string
+    #: (UTC FILETIME, to the microsecond), or "" when not known. Windows reuses
+    #: PIDs; the PID and the start time together identify one process.
+    started: str = ""
 
     @property
     def key(self) -> str:
         return self.name.lower()
+
+
+def _started_before(a: str, b: str) -> bool:
+    """True only when both start times are known and ``a`` is earlier."""
+    try:
+        return bool(a) and bool(b) and int(a) < int(b)
+    except ValueError:
+        return False
+
+
+def parse_cim_rows(output: str) -> List[ProcInfo]:
+    """Rows of ``pid|name|ppid|started|exe_path`` from :meth:`WindowsProcessTable._snapshot_cim`."""
+    rows: List[ProcInfo] = []
+    for line in (output or "").splitlines():
+        parts = line.strip().split("|", 4)
+        if len(parts) < 3 or not parts[0].isdigit():
+            continue
+        started = parts[3].strip() if len(parts) > 3 else ""
+        rows.append(ProcInfo(
+            pid=int(parts[0]),
+            name=parts[1].strip(),
+            ppid=int(parts[2]) if parts[2].strip().isdigit() else 0,
+            started=started if started.isdigit() else "",
+            exe_path=(parts[4].strip() if len(parts) > 4 else ""),
+        ))
+    return rows
 
 
 from .textnorm import leaf as _leaf, norm_dir as _norm_dir  # noqa: E402
@@ -111,6 +141,36 @@ class ProcessTable:
 
     def _kill(self, pid: int, force: bool) -> bool:
         raise NotImplementedError
+
+    def invalidate(self) -> None:
+        """Drop any cached snapshot. Tables without a cache need do nothing."""
+
+    # -- identity ------------------------------------------------------------
+
+    def info(self, pid: Optional[int]) -> Optional[ProcInfo]:
+        """The current row for ``pid``: a reference to *this* process."""
+        if pid is None:
+            return None
+        for p in self.snapshot():
+            if p.pid == pid:
+                return p
+        return None
+
+    def same_process(self, ref: Optional[ProcInfo]) -> bool:
+        """Is the process ``ref`` was taken from still running?
+
+        A live PID is not enough: Windows reuses PIDs, so after a process
+        exits an unrelated one can take its number. The image name must match,
+        and so must the start time when both are known.
+        """
+        if ref is None or not ref.name:
+            return False
+        current = self.info(ref.pid)
+        if current is None or current.key != ref.key:
+            return False
+        if ref.started and current.started and current.started != ref.started:
+            return False
+        return True
 
     # -- derived, read-only ------------------------------------------------
 
@@ -164,11 +224,19 @@ class ProcessTable:
         return any(p.pid == pid for p in self.snapshot())
 
     def children(self, pid: int, _depth: int = 0) -> List[int]:
-        """Direct and descendant PIDs of ``pid`` (best effort, cycle-safe)."""
+        """Direct and descendant PIDs of ``pid`` (best effort, cycle-safe).
+
+        Windows keeps a dead parent's PID on its children, so once that PID is
+        reused they look like children of an unrelated process. A child cannot
+        have started before its parent; such rows are not counted.
+        """
         if _depth > 6:
             return []
         rows = self.snapshot()
-        direct = [p.pid for p in rows if p.ppid == pid and p.pid != pid]
+        parent = next((p for p in rows if p.pid == pid), None)
+        parent_started = parent.started if parent else ""
+        direct = [p.pid for p in rows if p.ppid == pid and p.pid != pid
+                  and not _started_before(p.started, parent_started)]
         out = list(direct)
         for child in direct:
             out.extend(self.children(child, _depth + 1))
@@ -211,14 +279,23 @@ class ProcessTable:
                     if ok else f"PID {pid} ({name}) could not be terminated")
 
     def terminate_tree(self, pid: int, graceful_wait: float = 3.0,
-                       force_wait: float = 3.0,
-                       sleep=time.sleep) -> tuple[bool, List[str]]:
+                       force_wait: float = 3.0, sleep=time.sleep, *,
+                       expected: Optional[ProcInfo] = None) -> tuple[bool, List[str]]:
         """Close ``pid`` and its descendants: graceful first, force if needed.
 
         Only ever touches the tree it was given — a PID TravelReady started or
-        positively identified as the game — never arbitrary processes.
+        positively identified as the game — never arbitrary processes. With
+        ``expected``, ``pid`` must still be that process. Every target's
+        identity is recorded up front and checked again immediately before it
+        is terminated, so a PID that changes hands meanwhile is left alone.
         """
         log: List[str] = []
+        if expected is not None and not self.same_process(expected):
+            now = self.info(pid)
+            if now is None:
+                return True, [f"PID {pid} was not running"]
+            return True, [f"PID {pid} now belongs to another program "
+                          f"('{now.name}'), not the one TravelReady started; left alone"]
         if not self.alive(pid):
             return True, [f"PID {pid} was not running"]
         targets = [pid] + self.children(pid)
@@ -226,24 +303,34 @@ class ProcessTable:
         for p in protected:
             log.append(f"REFUSED to touch protected process {p} ({self.image_name_of(p)})")
         targets = [p for p in targets if p not in set(protected)]
+        refs = {p: self.info(p) for p in targets}
+
+        def ours(p: int) -> bool:
+            return self.same_process(refs.get(p))
+
+        def close(p: int, force: bool) -> None:
+            if not ours(p):
+                if self.alive(p):
+                    log.append(f"PID {p} changed hands before it was closed; left alone")
+                return
+            ok, msg = self.terminate(p, force=force)
+            log.append(msg)
 
         for p in reversed(targets):                      # children first
-            ok, msg = self.terminate(p, force=False)
-            log.append(msg)
+            close(p, force=False)
         deadline = time.time() + graceful_wait
-        while time.time() < deadline and any(self.alive(p) for p in targets):
+        while time.time() < deadline and any(ours(p) for p in targets):
             sleep(0.25)
 
-        survivors = [p for p in targets if self.alive(p)]
+        survivors = [p for p in targets if ours(p)]
         if survivors:
             for p in reversed(survivors):
-                ok, msg = self.terminate(p, force=True)
-                log.append(msg)
+                close(p, force=True)
             deadline = time.time() + force_wait
-            while time.time() < deadline and any(self.alive(p) for p in survivors):
+            while time.time() < deadline and any(ours(p) for p in survivors):
                 sleep(0.25)
 
-        remaining = [p for p in targets if self.alive(p)]
+        remaining = [p for p in targets if ours(p)]
         if remaining:
             log.append(f"Still running after cleanup: {sorted(remaining)}")
         return (not remaining), log
@@ -350,6 +437,7 @@ class WindowsProcessTable(ProcessTable):
             k32 = ctypes.windll.kernel32
             k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
             k32.OpenProcess.restype = wintypes.HANDLE
+            k32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
             k32.QueryFullProcessImageNameW.argtypes = [
                 wintypes.HANDLE,
                 wintypes.DWORD,
@@ -373,6 +461,7 @@ class WindowsProcessTable(ProcessTable):
                     ppid = int(pe.th32ParentProcessID)
                     name = str(pe.szExeFile or "").strip()
                     exe_path = ""
+                    started = ""
                     if pid > 0:
                         hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
                         if hproc:
@@ -380,9 +469,15 @@ class WindowsProcessTable(ProcessTable):
                                 size = wintypes.DWORD(1024)
                                 if k32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(size)):
                                     exe_path = buf.value
+                                times = [wintypes.FILETIME() for _ in range(4)]
+                                if k32.GetProcessTimes(hproc, *map(ctypes.byref, times)):
+                                    ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+                                    # Whole microseconds, which is all CIM reports.
+                                    started = str(ticks // 10 * 10)
                             finally:
                                 k32.CloseHandle(hproc)
-                    rows.append(ProcInfo(pid=pid, name=name, ppid=ppid, exe_path=exe_path))
+                    rows.append(ProcInfo(pid=pid, name=name, ppid=ppid, exe_path=exe_path,
+                                         started=started))
                     ok = k32.Process32NextW(snap, ctypes.byref(pe))
             finally:
                 k32.CloseHandle(snap)
@@ -391,26 +486,18 @@ class WindowsProcessTable(ProcessTable):
             return [], False
 
     def _snapshot_cim(self) -> tuple[List[ProcInfo], bool]:
-        """Full table including executable paths and parent PIDs (read-only)."""
+        """Full table including executable paths, parent PIDs and start times
+        (read-only). The start time is what tells a reused PID apart."""
         if not IS_WINDOWS:
             return [], True
         ok, out = self._powershell_with_status(
             "Get-CimInstance Win32_Process | ForEach-Object { "
-            "\"$($_.ProcessId)|$($_.Name)|$($_.ParentProcessId)|$($_.ExecutablePath)\" }"
+            "\"$($_.ProcessId)|$($_.Name)|$($_.ParentProcessId)|"
+            "$(if($_.CreationDate){$_.CreationDate.ToFileTimeUtc()})|$($_.ExecutablePath)\" }"
         )
         if not ok or not out.strip():
             return [], False
-        rows: List[ProcInfo] = []
-        for line in out.splitlines():
-            parts = line.strip().split("|", 3)
-            if len(parts) < 3 or not parts[0].isdigit():
-                continue
-            rows.append(ProcInfo(
-                pid=int(parts[0]),
-                name=parts[1].strip(),
-                ppid=int(parts[2]) if parts[2].strip().isdigit() else 0,
-                exe_path=(parts[3].strip() if len(parts) > 3 else ""),
-            ))
+        rows = parse_cim_rows(out)
         return rows, bool(rows)
 
     def _snapshot_tasklist(self) -> tuple[List[ProcInfo], bool]:
@@ -476,6 +563,8 @@ class FakeProcessTable(ProcessTable):
             if when > self.clock:
                 continue
             if action == "add":
+                if not proc.started:          # like Windows: a start time per process
+                    proc = replace(proc, started=str(int(when * 1000)))
                 self._rows.setdefault(proc.pid, proc)
             elif proc.pid in self._rows:
                 del self._rows[proc.pid]

@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import subprocess
+import sys
 
 import pytest
 
-from conftest import FIXTURES
+from conftest import FIXTURES, ROOT
 from travelready.cli import main
 
 
@@ -142,3 +145,89 @@ def test_version():
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
     assert excinfo.value.code == 0
+
+
+# -- output redirected to a file -----------------------------------------------
+#
+# Regression: on Windows, redirected output is encoded with the ANSI code page
+# (cp1252), which has no ✓ or →, so `doctor` and `scan` stopped with
+# UnicodeEncodeError, shown by the packaged build as a blocking error dialog.
+# A real process with stdout redirected to a file, forced to cp1252 so the
+# same failure reproduces on every host.
+
+def _run_redirected(tmp_path, *argv):
+    out = tmp_path / "out.txt"
+    env = dict(os.environ, PYTHONPATH=str(ROOT / "src"), PYTHONIOENCODING="cp1252",
+               TRAVELREADY_DATA_DIR=str(tmp_path / "data"))
+    with open(out, "wb") as stdout:
+        proc = subprocess.run([sys.executable, "-m", "travelready", *argv],
+                              stdout=stdout, stderr=subprocess.PIPE, env=env,
+                              timeout=180)
+    return (proc.returncode, out.read_bytes().decode("utf-8"),
+            proc.stderr.decode("utf-8", "replace"))
+
+
+def test_redirected_doctor_output_is_written_not_raised(tmp_path):
+    code, out, err = _run_redirected(tmp_path, "doctor", "--offline")
+    assert "UnicodeEncodeError" not in err
+    assert code in (0, 1), err            # 1 means doctor found problems
+    assert "[OK]" in out          # ASCII markers: see test_console_stability
+
+
+def test_redirected_scan_output_is_written_not_raised(tmp_path):
+    code, out, err = _run_redirected(tmp_path, "scan", "--sources", "epic")
+    assert "UnicodeEncodeError" not in err
+    assert code == 0, err
+    assert "→" in out
+
+
+def test_redirected_version_is_written(tmp_path):
+    from travelready import __version__
+
+    code, out, err = _run_redirected(tmp_path, "--version")
+    assert code == 0, err
+    assert out.strip() == f"TravelReady {__version__}"
+
+
+# -- mark: the user's game / not-a-game decision -------------------------------
+
+def test_mark_counts_an_unrecognised_entry_as_a_game(capsys, library):
+    from travelready.library import load_library
+
+    code, out, _ = run(capsys, "--library", library, "-q", "mark", "Play Dispatch",
+                       "--as", "game")
+    assert code == 0
+    assert "Play Dispatch: counted as a game" in out
+    entries, _ = load_library(library)
+    marked = [e for e in entries if e.name == "Play Dispatch"]
+    assert marked and all(e.category_override == "game" for e in marked)
+
+
+def test_mark_can_hand_the_decision_back(capsys, library):
+    run(capsys, "--library", library, "-q", "mark", "Play Dispatch", "--as", "game")
+    code, out, _ = run(capsys, "--library", library, "-q", "mark", "Play Dispatch",
+                       "--as", "auto")
+    assert code == 0
+    assert "not counted as a game" in out          # no game files here: unidentified
+
+
+def test_mark_refuses_an_ambiguous_name_and_changes_nothing(capsys, library):
+    before = open(library, "rb").read()
+    code, _, err = run(capsys, "--library", library, "-q", "mark", "Windows",
+                       "--as", "game")
+    assert code == 2
+    assert "Use the full name" in err
+    assert open(library, "rb").read() == before
+
+
+def test_mark_reports_an_unknown_name(capsys, library):
+    code, _, err = run(capsys, "--library", library, "-q", "mark", "No Such Game",
+                       "--as", "game")
+    assert code == 2
+    assert "scan --explain" in err
+
+
+def test_scan_explain_says_how_to_mark_a_missed_game(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "scan", "--explain")
+    assert code == 0
+    assert 'travelready mark "<name>" --as game' in out

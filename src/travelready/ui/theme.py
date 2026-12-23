@@ -80,7 +80,7 @@ def apply_modern_ttk_style(root: tk.Misc) -> None:
         fieldbackground=p.bg_surface,
         foreground=p.text_primary,
         bordercolor=p.border,
-        rowheight=34,
+        rowheight=round(34 * max(1.0, root.winfo_fpixels("1i") / 96.0)),
         font=(FONT_FAMILY, 10),
     )
     style.configure(

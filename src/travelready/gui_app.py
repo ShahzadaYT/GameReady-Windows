@@ -20,7 +20,7 @@ import threading
 import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -110,6 +110,46 @@ HEAD_FONT = ("Segoe UI", 13, "bold")
 SUB_FONT = ("Segoe UI", 9)
 MONO_FONT = ("Consolas", 9)
 TOUCH_PAD = 8           # calibrated compact padding across 100%-200% DPI
+
+#: Pixels per inch at 100% Windows display scaling. Pixel sizes are written for
+#: it; the ones that must keep up with the text (row heights, button and tab
+#: padding, column widths, window sizes) go through ``TravelReadyGUI.px``.
+#: Small gaps between widgets are left as they are.
+BASE_DPI = 96.0
+
+
+def ui_scale(pixels_per_inch: float) -> float:
+    """The factor for pixel sizes on a display with this many pixels per inch.
+
+    Fonts are given in points, and Tk scales those itself. Row heights,
+    padding, column widths and window sizes are pixels and do not grow with
+    them: at 150% a 32 px row held 30 px of text, and at 200% it clipped it.
+    1.0 at 100% scaling, 1.5 at 150% (the ROG Ally's default), never below 1.
+    """
+    return max(1.0, round(pixels_per_inch / BASE_DPI, 2))
+
+
+def enable_dpi_awareness() -> bool:
+    """Ask Windows for real pixels. Must run before ``tk.Tk()``.
+
+    Tk reads the display's DPI when it starts. Asked afterwards, Windows still
+    stopped stretching the window, but Tk had already assumed 96 DPI, so at
+    150% everything was drawn at two-thirds of its intended size. ``False``
+    where the call does not exist, which leaves Windows to stretch the window
+    instead: blurrier, but the right size.
+    """
+    try:
+        from ctypes import windll
+    except ImportError:
+        return False
+    try:
+        windll.shcore.SetProcessDpiAwareness(1)        # system DPI aware
+    except (AttributeError, OSError):
+        try:
+            windll.user32.SetProcessDPIAware()         # before Windows 8.1
+        except (AttributeError, OSError):
+            return False
+    return True
 
 
 @dataclass
@@ -216,19 +256,20 @@ class TravelReadyGUI:
             stale_days=self.settings.stale_days)
         self.state.bus.subscribe(appstate.LIBRARY_CHANGED,
                                  lambda payload: self._refresh())
+        self.state.bus.subscribe(appstate.LIBRARY_CHANGED,
+                                 lambda payload: self._refresh_not_counted())
         self.state.bus.subscribe(appstate.READINESS_CHANGED,
                                  lambda payload: self._update_dashboard())
 
+        #: Multiplies every pixel size; see :func:`ui_scale`.
+        self.scale = ui_scale(root.winfo_fpixels("1i"))
+
         root.title(f"TravelReady {__version__}")
-        sw = root.winfo_screenwidth() or 1280
-        sh = root.winfo_screenheight() or 800
-        scale = vault_widgets.get_dpi_scale(root)
-        target_w = int(round(1280 * scale))
-        target_h = int(round(720 * scale))
-        self._init_w = min(target_w, max(800, sw - 20))
-        self._init_h = min(target_h, max(540, sh - 60))
+        self._init_w, self._init_h = (
+            int(v) for v in self._fit("1280x720").split("x"))
         root.geometry(f"{self._init_w}x{self._init_h}")
-        root.minsize(640, 480)
+        max_width, max_height = self._screen_limits()
+        root.minsize(min(self.px(640), max_width), min(self.px(480), max_height))
         self._build_style()
         self._build_widgets()
         self._sync_hardware_widgets()
@@ -416,6 +457,26 @@ class TravelReadyGUI:
             self.shell.sidebar.set_device_summary(summary["badge"])
             self._sync_shell_home_and_settings()
 
+    # -- display scaling ---------------------------------------------------
+
+    def px(self, pixels: int) -> int:
+        """A size written for 100% scaling, in pixels on this display."""
+        return round(pixels * self.scale)
+
+    def _screen_limits(self) -> Tuple[int, int]:
+        """The largest window that still fits on the screen with its frame."""
+        return (int(self.root.winfo_screenwidth() * 0.95),
+                int(self.root.winfo_screenheight() * 0.9))
+
+    def _fit(self, size: str) -> str:
+        """``"WxH"`` written for 100% scaling, scaled and kept on the screen.
+
+        At 150%, 1280x800 becomes 1920x1200, taller than a 1920x1080 display.
+        """
+        width, height = (int(part) for part in size.split("x"))
+        max_width, max_height = self._screen_limits()
+        return f"{min(self.px(width), max_width)}x{min(self.px(height), max_height)}"
+
     # -- chrome ------------------------------------------------------------
 
     def _build_style(self) -> None:
@@ -425,9 +486,9 @@ class TravelReadyGUI:
         except tk.TclError:
             pass
         style.configure(".", font=BASE_FONT, background=vault_widgets.SURFACE_BASE, foreground="#E6EDF3")
-        scale = max(1.0, self.root.winfo_fpixels('1i') / 96.0)
+        scale = self.scale
         pad_y = max(2, int(round(3 * scale)))
-        pad_x = max(5, int(round(7 * scale)))
+        pad_x = self.px(TOUCH_PAD)
 
         style.configure("TFrame", background=vault_widgets.SURFACE_BASE)
         style.configure("TLabel", background=vault_widgets.SURFACE_BASE, foreground="#E6EDF3")
@@ -488,7 +549,7 @@ class TravelReadyGUI:
         self.root.option_add("*TCombobox*Listbox.selectBackground", "#212A3E")
         self.root.option_add("*TCombobox*Listbox.selectForeground", "#00D2FF")
 
-        row_height = max(24, int(round(26 * scale)))
+        row_height = self.px(32)
         style.configure("Treeview", rowheight=row_height, font=BASE_FONT,
                         background="#141A26", foreground="#E6EDF3", fieldbackground="#141A26",
                         bordercolor="#212A3E")
@@ -745,14 +806,14 @@ class TravelReadyGUI:
         self.tree = ttk.Treeview(left, columns=columns, show="tree headings",
                                  height=5, selectmode="extended")
         self.tree.heading("#0", text="Game")
-        self.tree.column("#0", width=360, minwidth=200)
+        self.tree.column("#0", width=self.px(380), minwidth=self.px(220))
         for name, title, width in (("launcher", "Launcher", 96),
                                    ("readiness", "Travel readiness", 150),
                                    ("verify", "Can verify", 96),
                                    ("settings", "Settings", 100),
                                    ("last", "Last checked", 116)):
             self.tree.heading(name, text=title)
-            self.tree.column(name, width=width, anchor="w")
+            self.tree.column(name, width=self.px(width), anchor="w")
         self.tree_scroll = ttk.Scrollbar(left, orient="vertical",
                                          command=self.tree.yview)
         self.tree.configure(yscrollcommand=self.tree_scroll.set)
@@ -795,6 +856,11 @@ class TravelReadyGUI:
         self.diag_text = tk.Text(diag, wrap="word", font=MONO_FONT, height=8,
                                  relief="flat", background="#1e1e1e", foreground="#e6e6e6")
         self.diag_text.pack(fill="both", expand=True)
+
+        uncounted = ttk.Frame(right, padding=8)
+        right.add(uncounted, text="Not counted")
+        self._build_not_counted_panel(uncounted)
+
         try:
             self.body.forget(self.right_notebook)
         except Exception:
@@ -999,6 +1065,9 @@ class TravelReadyGUI:
 
     def _on_ctrl_a(self, event=None):
         """Select every visible game — unless the user is typing in a box."""
+        # Tk delivers a key press to the focused widget, so the event names it.
+        # Asking the window system instead returns None whenever the window is
+        # not in the foreground, which Windows does not guarantee.
         widget = getattr(event, "widget", None) or self.root.focus_get()
         if isinstance(widget, (ttk.Entry, tk.Entry, tk.Text)):
             return None
@@ -1191,12 +1260,12 @@ class TravelReadyGUI:
                                            show="tree headings", height=8,
                                            selectmode="browse")
         self.source_results.heading("#0", text="Game")
-        self.source_results.column("#0", width=240, minwidth=160)
+        self.source_results.column("#0", width=self.px(240), minwidth=self.px(160))
         for name, title, width in (("installed", "In your library", 110),
                                    ("profiles", "Profiles", 70),
                                    ("updated", "Source updated", 110)):
             self.source_results.heading(name, text=title)
-            self.source_results.column(name, width=width, anchor="w")
+            self.source_results.column(name, width=self.px(width), anchor="w")
         self.source_results.pack(fill="both", expand=True)
         self.source_results.bind("<<TreeviewSelect>>", self._on_source_result_selected)
         #: row id -> the catalogue entry it shows. Kept apart from the library
@@ -1485,11 +1554,80 @@ class TravelReadyGUI:
             self._log(f"An interrupted preparation run is saved: "
                       f"{saved.completed} of {saved.total} done. Press Resume.")
 
+    # -- not counted as games ------------------------------------------------
+
+    def _build_not_counted_panel(self, parent: ttk.Frame) -> None:
+        """Everything found that is not counted as a game, with the reason.
+
+        A game needs positive evidence to be counted, so a real game without
+        any can land here. Marking it counts it from then on: a re-scan never
+        clears the mark.
+        """
+        ttk.Label(parent, font=SUB_FONT, justify="left", wraplength=self.px(440),
+                  text="Found on this PC but not counted as games, so TravelReady "
+                       "never tests or starts them. If one is a game, select it "
+                       "and press Count as a game.").pack(anchor="w")
+        bar = ttk.Frame(parent)
+        bar.pack(fill="x", pady=self.px(6))
+        ttk.Button(bar, text="Count as a game",
+                   command=self._on_count_as_game).pack(side="left")
+        ttk.Button(bar, text="Don't count the selected game",
+                   command=self._on_dont_count_selected).pack(side="left", padx=4)
+        self.uncounted_tree = ttk.Treeview(parent, columns=("reason",),
+                                           show="tree headings", selectmode="extended")
+        self.uncounted_tree.heading("#0", text="Name")
+        self.uncounted_tree.heading("reason", text="Why it is not counted")
+        self.uncounted_tree.column("#0", width=self.px(220), minwidth=self.px(140))
+        self.uncounted_tree.column("reason", width=self.px(420), anchor="w")
+        self.uncounted_tree.pack(fill="both", expand=True)
+        #: row id -> the library entry it shows.
+        self.iid_to_uncounted: Dict[str, GameEntry] = {}
+
+    def _refresh_not_counted(self) -> None:
+        self.uncounted_tree.delete(*self.uncounted_tree.get_children())
+        self.iid_to_uncounted.clear()
+        for entry in sorted(self.state.non_games, key=lambda e: e.name.lower()):
+            reason = classification.classify_entry(entry).reason
+            iid = self.uncounted_tree.insert("", "end", text=entry.name,
+                                             values=(reason,))
+            self.iid_to_uncounted[iid] = entry
+
+    def _set_category_override(self, entries: Sequence[GameEntry], value: str,
+                               done: str, store=None) -> None:
+        for entry in entries:
+            classification.set_override(entry, value, store)
+        self.entries = list(self.entries)        # rebuilds games and non-games
+        self._save_library()
+        names = ", ".join(sorted({e.name for e in entries}))
+        self._log(f"{done}: {names}")
+        self._set_status(f"{done}: {names}")
+
+    def _on_count_as_game(self) -> None:
+        entries = [self.iid_to_uncounted[iid] for iid in self.uncounted_tree.selection()
+                   if iid in self.iid_to_uncounted]
+        if not entries:
+            messagebox.showinfo("Nothing selected",
+                                "Select one or more entries in the Not counted list first.")
+            return
+        self._set_category_override(entries, classification.OVERRIDE_GAME,
+                                    "Now counted as a game")
+
+    def _on_dont_count_selected(self) -> None:
+        entries = [installation.entry for identity in self._selected_identities()
+                   for installation in identity.installations]
+        if not entries:
+            messagebox.showinfo("Nothing selected",
+                                "Select one or more games in the game list first.")
+            return
+        self._set_category_override(entries, classification.OVERRIDE_NOT_GAME,
+                                    "No longer counted as a game")
+
     def _report_non_games(self) -> None:
         non_games = self.state.non_games
         if non_games:
-            self._log(f"{len(non_games)} entries are not games (launchers, Windows "
-                      f"apps, utilities) and are excluded from every count.")
+            self._log(f"{len(non_games)} entries are not counted as games (launchers, "
+                      f"Windows tools, other software, or nothing showed they are "
+                      f"games). The Not counted tab lists them, and can count one.")
 
     def _report_for(self, identity) -> preparation.PreparationReport:
         """Readiness for one game, computed once and cached by the model."""
@@ -2088,7 +2226,7 @@ class TravelReadyGUI:
         win = tk.Toplevel(self.root)
         win.title("Sequential Test Queue")
         win.configure(background=vault_widgets.SURFACE_BASE)
-        win.geometry("560x420")
+        win.geometry(self._fit("560x420"))
         self._queue_win = win
 
         self._queue_header_lbl = ttk.Label(
@@ -2534,7 +2672,7 @@ class TravelReadyGUI:
                           *, width: str = "900x680") -> None:
         window = tk.Toplevel(self.root)
         window.title(title)
-        window.geometry(width)
+        window.geometry(self._fit(width))
         self._style_dialog(window)
         text = tk.Text(window, wrap="word", font=MONO_FONT, padx=16, pady=16)
         self._style_text_widget(text)
@@ -2566,7 +2704,7 @@ class TravelReadyGUI:
         self._set_status("Diagnostics finished.")
         window = tk.Toplevel(self.root)
         window.title("Diagnostics")
-        window.geometry("900x720")
+        window.geometry(self._fit("900x720"))
         self._style_dialog(window)
         text = tk.Text(window, wrap="word", font=MONO_FONT, padx=16, pady=16)
         self._style_text_widget(text)
@@ -2595,7 +2733,7 @@ class TravelReadyGUI:
         win = tk.Toplevel(self.root)
         win.title("Classification & Exclusions")
         win.configure(background=vault_widgets.SURFACE_BASE)
-        win.geometry("760x480")
+        win.geometry(self._fit("760x480"))
 
         store = classification.ManualClassificationStore.load()
         filter_var = tk.StringVar(value="ALL")
@@ -2649,30 +2787,22 @@ class TravelReadyGUI:
                     values=(entry.launcher, res.state, entry.source or "-", res.reason),
                 )
 
-        def _apply_override(state_val: Optional[str]) -> None:
-            sel = tree.selection()
-            if not sel:
+        def _apply_override(value: str) -> None:
+            entries = [row_map[iid] for iid in tree.selection() if iid in row_map]
+            if not entries:
                 return
-            for iid in sel:
-                entry = row_map.get(iid)
-                if entry is None:
-                    continue
-                if state_val is None:
-                    store.clear_state(entry)
-                else:
-                    store.set_state(entry, state_val)
-            self.state.set_entries(self.entries)
-            self._refresh()
+            self._set_category_override(entries, value, "Classification updated",
+                                        store=store)
             _populate()
 
         btns = ttk.Frame(win, padding=(10, 8))
         btns.pack(fill="x")
         ttk.Button(btns, text="Mark as Game", style="Accent.TButton",
-                   command=lambda: _apply_override(classification.VERIFIED_GAME)).pack(side="left", padx=3)
+                   command=lambda: _apply_override(classification.OVERRIDE_GAME)).pack(side="left", padx=3)
         ttk.Button(btns, text="Exclude from Library", style="Slim.TButton",
-                   command=lambda: _apply_override(classification.EXCLUDED)).pack(side="left", padx=3)
+                   command=lambda: _apply_override(classification.OVERRIDE_NOT_GAME)).pack(side="left", padx=3)
         ttk.Button(btns, text="Reset to Auto", style="Slim.TButton",
-                   command=lambda: _apply_override(None)).pack(side="left", padx=3)
+                   command=lambda: _apply_override("")).pack(side="left", padx=3)
         ttk.Button(btns, text="Close", style="Slim.TButton",
                    command=win.destroy).pack(side="right", padx=3)
 
@@ -2686,7 +2816,7 @@ class TravelReadyGUI:
             lines.append("Installed on this machine:")
             for key in ("steam", "xbox", "ea", "epic", "ubisoft", "gog", "battlenet"):
                 adapter = launchers.ADAPTERS[key]
-                present = adapter.launcher_installed()
+                present = adapter.launcher_installed(refresh=True)
                 lines.append(f"  {adapter.display_name:<26}"
                              f"{ {True: 'yes', False: 'no', None: 'unknown'}[present]}")
         else:
@@ -2726,14 +2856,14 @@ class TravelReadyGUI:
     def _show_history(self) -> None:
         window = tk.Toplevel(self.root)
         window.title("Test history")
-        window.geometry("900x560")
+        window.geometry(self._fit("900x560"))
         self._style_dialog(window)
         columns = ("when", "status", "outcome")
         tree = ttk.Treeview(window, columns=columns, show="tree headings")
         tree.heading("#0", text="Game")
         for name, title in zip(columns, ("When", "Status", "Outcome")):
             tree.heading(name, text=title)
-        tree.column("#0", width=300)
+        tree.column("#0", width=self.px(300))
         tree.pack(fill="both", expand=True)
         for row in history.recent(data_file("history.json"), 300):
             tree.insert("", "end", text=row.get("name", ""),
@@ -2743,7 +2873,7 @@ class TravelReadyGUI:
     def _open_settings(self) -> None:
         window = tk.Toplevel(self.root)
         window.title("Settings")
-        window.geometry("560x460")
+        window.geometry(self._fit("560x420"))
         self._style_dialog(window)
         frame = ttk.Frame(window, padding=20)
         frame.pack(fill="both", expand=True)
@@ -3417,11 +3547,7 @@ class TravelReadyGUI:
 
 
 def launch_gui() -> int:
-    try:                                        # crisp text on a scaled Windows display
-        from ctypes import windll
-        windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        pass
+    enable_dpi_awareness()                      # before Tk reads the display's DPI
     root = tk.Tk()
     TravelReadyGUI(root)
     root.mainloop()
