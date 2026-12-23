@@ -284,3 +284,54 @@ def test_a_rehearsal_says_what_was_proven_and_what_failed(world, open_app,  # no
     shown = words(app)
     rows = [c[0] for i in app._overlay_items if isinstance(i, RowList) for r in i.rows for c in r]
     assert "Proven offline: 1. Did not start: 1." in shown and "Beta Quest" in rows
+
+
+def test_not_prepared_yet_is_not_a_warning():
+    from travelready.ui.handheld import _pill
+    from travelready.ui.model import Game, Status
+    from travelready.ui.theme import THEME
+
+    game = Game("a", "A", "Steam", Status.NEEDS_YOU, "not prepared yet")
+    assert game.badge == "Not prepared yet"
+    assert _pill(game) == (THEME.text_primary, THEME.bg_hover)
+
+
+def test_the_trip_screen_sums_up_the_library(ui):  # noqa: F811
+    from travelready.ui.handheld import summary
+    from travelready.ui.model import Game, Status
+
+    games = [Game("a", "A", "Steam", Status.PROVEN), Game("b", "B", "Steam", Status.PROVEN),
+             Game("c", "C", "Steam", Status.NEEDS_YOU, "sign in"),
+             Game("d", "D", "Steam", Status.NEEDS_YOU, "not prepared yet")]
+    assert summary(games) == "2 proven, 1 needs you, 1 not prepared yet"
+    app, _ = ui
+    assert "proven" in words(app)
+
+
+def test_games_that_need_you_open_the_first_one(ui):  # noqa: F811
+    from dataclasses import replace
+
+    app, backend = ui
+    real = type(backend).trip
+    backend.trip = lambda: replace(real(backend), next_step="blocked", count=2)
+    app.refresh()
+    app.set_focus(app.item("main"))
+    app.press("A")
+    assert app.screen == "game"
+
+
+def test_every_text_colour_can_be_read():
+    from travelready.ui.theme import THEME as t
+
+    def light(colour):
+        parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (p / 12.92 if p <= 0.04045 else ((p + 0.055) / 1.055) ** 2.4 for p in parts)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    backs = (t.bg_root, t.bg_sidebar, t.bg_surface, t.bg_surface_alt, t.bg_hover)
+    pairs = [(f, b) for f in (t.text_primary, t.text_secondary) for b in backs]
+    pairs += [(t.warning, t.bg_surface), (t.warning, t.warning_bg), (t.danger, t.danger_bg),
+              (t.success, t.success_bg), (t.accent, t.info_bg), (t.accent_fg, t.accent)]
+    for fg, bg in pairs:
+        a, b = sorted((light(fg), light(bg)), reverse=True)
+        assert (a + 0.05) / (b + 0.05) >= 4.5, (fg, bg)

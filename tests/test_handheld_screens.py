@@ -240,6 +240,11 @@ def test_x_does_exactly_what_the_main_button_does(ui, step, call):
     app, backend = ui
     _trip(backend, next_step=step)
     app.refresh()
+    if not call:                                    # "ready" is a line, not a button
+        assert app.focused.key == "trip" and "X  " not in app.hints.cget("text")
+        app.press("X")
+        assert backend.calls == []
+        return
     words = app.item("main").text
     hint = app.hints.cget("text")
     assert "X  " not in hint                        # A does it while it has the ring

@@ -50,10 +50,28 @@ def _day(value) -> str:
     return f"{value.day} {value:%b}"
 
 
+def _pill(game: Game) -> Tuple[str, str]:
+    return (THEME.text_primary, THEME.bg_hover) if game.fresh else _PILL[game.status]
+
+
+def summary(games: Sequence[Game]) -> str:
+    """The library in one line, best news first."""
+    counts = [
+        (sum(g.status is Status.PROVEN for g in games), "proven", "proven"),
+        (sum(g.status is Status.LAUNCHED for g in games), "launched online", "launched online"),
+        (sum(g.status is Status.EXPIRES for g in games), "expires too soon", "expire too soon"),
+        (sum(g.status is Status.NEEDS_YOU and not g.fresh for g in games),
+         "needs you", "need you"),
+        (sum(g.status is Status.WONT_WORK for g in games), "won't work", "won't work"),
+        (sum(g.fresh for g in games), "not prepared yet", "not prepared yet"),
+    ]
+    return ", ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n)
+
+
 def game_rows(games: Sequence[Game]):
     return [
         ((g.name, THEME.text_primary, None), (g.store, THEME.text_secondary, None),
-         (g.badge, *_PILL[g.status]))
+         (g.badge, *_pill(g)))
         for g in games
     ]
 
@@ -287,26 +305,36 @@ class HandheldApp(tk.Frame):
 
     def _build_trip(self):
         trip = self.backend.trip()
+        games = sorted(trip.games, key=lambda g: (g.status, g.name.casefold()))
+        many = "" if trip.count == 1 else "s"
+        hint = ""
         if trip.next_step == "scan":
             text, command = "Scan for games", lambda: self._run(self.backend.scan)
         elif trip.next_step == "blocked":
-            text = f"{trip.count} game{'' if trip.count == 1 else 's'} need you"
-            command = None
+            text = f"{trip.count} game{many} need{'s' if trip.count == 1 else ''} you"
+            hint, command = "Open the first", None
+            first = next((g for g in games if g.status <= Status.EXPIRES and not g.fresh), None)
+            if first:
+                command = lambda: self.show("game", first.id)
         elif trip.next_step == "prepare":
-            text = f"Prepare {trip.count} game{'' if trip.count == 1 else 's'}"
+            text = f"Prepare {trip.count} game{many}"
             command = lambda: self._run(self.backend.prepare)
         elif trip.next_step == "rehearse":
             text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, None)
         else:
             text = f"Ready until {_day(trip.ready_until)}" if trip.ready_until else "Ready"
-            command = None          # nothing to do: A and X start nothing
-        self._next, self._next_text = command, text
-        main = self._button(self.body, text, command or (lambda: None), "main", primary=True,
-                            height=64)
-        main.pack(fill="x", pady=(0, px(self, 10)))
-        games = sorted(trip.games, key=lambda g: (g.status, g.name.casefold()))
-        self._game_list(games, "trip")
-        return main
+            command = None          # nothing to do, so nothing that looks like a button
+        self._next, self._next_text = command, hint or text
+        if command:
+            main = self._button(self.body, text, command, "main", primary=True, height=64)
+        else:
+            main = label(self.body, text, font=TITLE, fg=THEME.success, anchor="center",
+                         pady=px(self, 10))
+        main.pack(fill="x")
+        label(self.body, summary(games), fg=THEME.text_secondary).pack(
+            fill="x", pady=px(self, 6))
+        listed = self._game_list(games, "trip")
+        return main if command else listed
 
     def menu(self, title: str, where: str, game_id: Optional[str] = None) -> None:
         actions = list(self.backend.actions(where, game_id))
@@ -371,7 +399,7 @@ class HandheldApp(tk.Frame):
 
         offline = self._card(cards, "Offline")
         offline.grid(row=0, column=0, sticky="nsew", padx=(0, px(self, 6)))
-        fg, bg = _PILL[game.status]
+        fg, bg = _pill(game)
         wrapped(offline, game.badge, fg=fg, bg=bg, font=BOLD, padx=px(self, 8),
                 pady=px(self, 4)).pack(fill="x")
         wrapped(offline, game.explanation or game.reason).pack(fill="x", pady=px(self, 10))

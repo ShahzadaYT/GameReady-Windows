@@ -690,7 +690,8 @@ class EngineBackend:
         self.app.choose(
             "Found but not counted as games",
             [(e.name, classification.classify_entry(e).reason) for e in hidden],
-            message="Select one to count it as a game.", on_pick=pick, columns=(0.0, 0.34),
+            message="Select one to count it as a game." if hidden else "Nothing is hidden.",
+            on_pick=pick, columns=(0.0, 0.34),
             buttons=(("Close", None),))
 
     def _import(self) -> None:
@@ -720,7 +721,8 @@ class EngineBackend:
         games = sorted((self._game(i, trip, causes) for i in self.state.identities),
                        key=lambda g: (g.status, g.name.lower()))
         lines = [f"TravelReady {__version__} trip report, {date.today():%d %b %Y}",
-                 f"Return date: {trip.return_date or 'not set'}", ""]
+                 f"Return date: {trip.return_date:%d %b %Y}" if trip.return_date
+                 else "Return date: not set", ""]
         for g in games:
             lines += [f"{g.name} [{g.store}]: {g.badge}", f"    {g.explanation}"]
 

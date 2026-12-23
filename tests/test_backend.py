@@ -253,7 +253,7 @@ def test_hide_count_again_mark_and_remove(world, open_app):
     more("Mark: it did not start")
     assert backend.library()[0].badge == "Needs you: last start failed"
     more("Forget its results")
-    assert backend.library()[0].badge == "Needs you: not prepared yet"
+    assert backend.library()[0].badge == "Not prepared yet"
     more("It is not a game (hide it)")
     assert app.screen == "games" and names() == ["Beta Quest"]
     press_on(app, "manage")

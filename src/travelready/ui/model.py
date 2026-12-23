@@ -35,6 +35,8 @@ STATUS_TEXT = {
 
 
 BADGE_REASON = 28
+#: The one "needs you" the main button takes care of, so it is not a warning.
+NOT_PREPARED = "not prepared yet"
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,13 @@ class Game:
     explanation: str = ""   # the full sentence, for the game page
 
     @property
+    def fresh(self) -> bool:
+        return self.status is Status.NEEDS_YOU and self.reason == NOT_PREPARED
+
+    @property
     def badge(self) -> str:
+        if self.fresh:
+            return "Not prepared yet"
         text = STATUS_TEXT[self.status]
         # A sentence does not fit a badge; the game page shows it instead.
         if self.status is Status.NEEDS_YOU and 0 < len(self.reason) <= BADGE_REASON:
