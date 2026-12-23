@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 import unicodedata
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
@@ -108,6 +109,17 @@ def leaf(path: str) -> str:
 # durable writes
 # --------------------------------------------------------------------------
 
+def _replace(tmp, target) -> None:
+    """``os.replace``, waiting out a virus scanner or a reader that holds the file."""
+    for wait in (0.02, 0.05, 0.1, 0.2, 0.4, 0.8):
+        try:
+            os.replace(tmp, target)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(tmp, target)
+
+
 def atomic_write(path, text: str, *, encoding: str = "utf-8") -> None:
     """Write ``text`` to ``path`` without ever leaving a truncated file.
 
@@ -121,7 +133,7 @@ def atomic_write(path, text: str, *, encoding: str = "utf-8") -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_text(text, encoding=encoding)
-    os.replace(tmp, target)
+    _replace(tmp, target)
 
 
 def atomic_write_bytes(path, payload: bytes) -> None:
@@ -132,7 +144,7 @@ def atomic_write_bytes(path, payload: bytes) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(target.name + ".tmp")
     tmp.write_bytes(payload)
-    os.replace(tmp, target)
+    _replace(tmp, target)
 
 
 # --------------------------------------------------------------------------

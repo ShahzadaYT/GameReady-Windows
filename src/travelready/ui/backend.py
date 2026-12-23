@@ -115,7 +115,7 @@ class EngineBackend:
 
         def failed(task) -> None:
             self.app.hide_progress()
-            self._save()
+            self._try_save()
             self.app.dialog(f"{title} failed", str(task.error_summary))
 
         def stopped(task) -> None:
@@ -146,7 +146,7 @@ class EngineBackend:
 
         def game_done(_entry) -> None:
             count[0] += 1
-            self.post(self._save)
+            self.post(self._try_save)
 
         return show, game_done
 
@@ -171,6 +171,14 @@ class EngineBackend:
     # -- library -------------------------------------------------------------
     def _save(self) -> None:
         save_library(self.state.entries, data_file(LIBRARY_FILE))
+
+    def _try_save(self) -> bool:
+        """For runs: a full disk is reported at the end, it does not stop them."""
+        try:
+            self._save()
+        except OSError:
+            return False
+        return True
 
     def _changed(self, entries: Sequence[GameEntry]) -> None:
         self.state.set_entries(list(entries))
@@ -490,7 +498,8 @@ class EngineBackend:
                 on_progress=show, on_game=game_done, stop_event=self.cancel_event)
 
         def done(run) -> None:
-            self._save()
+            if not self._try_save():
+                run.unsaved.append("your game list")
             self.state.invalidate_readiness()
             self.app.refresh()
             text = prepare_run.render_run_report(run, self.state.identities)
@@ -528,7 +537,7 @@ class EngineBackend:
                                              stop_event=self.cancel_event)
 
         def done(state) -> None:
-            self._save()
+            self._try_save()
             self.state.invalidate_readiness()
             self.app.refresh()
             self.app.dialog("Rehearsal", getattr(state, "halted_reason", "")
@@ -565,7 +574,7 @@ class EngineBackend:
                                            on_progress=show, stop_event=self.cancel_event)
 
         def done(state) -> None:
-            self._save()
+            self._try_save()
             self.app.refresh()
             self.app.dialog("Done", getattr(state, "halted_reason", "")
                             or "If a store asked you to sign in, do that and try again.")

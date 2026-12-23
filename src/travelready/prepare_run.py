@@ -76,6 +76,8 @@ class PrepareRun:
     causes: Dict[str, str] = field(default_factory=dict)
     #: Keys of the games that did start.
     started: List[str] = field(default_factory=list)
+    #: What could not be written during this run (not persisted).
+    unsaved: List[str] = field(default_factory=list)
 
     # -- progress ----------------------------------------------------------
 
@@ -134,6 +136,15 @@ class PrepareRun:
         self.updated_at = _now()
         atomic_write(Path(path) if path else data_file(RUN_FILE),
                      json.dumps(self.to_dict(), indent=2))
+
+
+def _keep(unsaved: List[str], what: str, write: Callable[[], object]) -> None:
+    """A record that cannot be written must not end an overnight run."""
+    try:
+        write()
+    except OSError:
+        if what not in unsaved:
+            unsaved.append(what)
 
 
 def load_run(path: Optional[Path] = None) -> Optional[PrepareRun]:
@@ -256,21 +267,27 @@ def run_rehearsal(identities: Sequence[GameIdentity], *,
             total=0, phase="halted",
             halted_reason=f"Nothing was rehearsed: {counts or 'no games'}.")
 
+    unsaved: List[str] = []
+
     def finished(entry: GameEntry, result) -> None:
         # Only what the queue saw stay offline throughout counts.
         if result is None or result.network != "offline":
             return
         record(entry, result)                  # saved game by game
-        history.append_results([result], data_file("history.json"))
+        _keep(unsaved, "history",
+              lambda: history.append_results([result], data_file("history.json")))
         note(f"{entry.name}: "
              f"{'proven offline' if result.status == 'PASS' else result.status}")
         if on_game:
             on_game(entry)
 
-    return run_sequential_queue(
+    state = run_sequential_queue(
         entries, mode=MODE_SMOKE, offline=True, on_result=finished,
         on_start=lambda e: note(f"Rehearsing {e.name}"), on_progress=note,
         stop_event=stop_event, **engine)
+    if unsaved:
+        state.halted_reason = f"{state.halted_reason} The history could not be saved.".strip()
+    return state
 
 
 def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
@@ -306,8 +323,11 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
         run = PrepareRun(planned=[i.key for i in targets], skipped=skipped)
         for key, reason in skipped.items():
             note(f"Skipping {by_key[key].canonical_title if key in by_key else key}: {reason}")
-    if save:
-        run.save(run_path)
+    def keep() -> None:
+        if save:
+            _keep(run.unsaved, "run progress", lambda: run.save(run_path))
+
+    keep()
 
     targets: Dict[int, GameIdentity] = {}     # id(entry) -> its game
     entries: List[GameEntry] = []
@@ -327,7 +347,8 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
         # Recorded here, after the run loop has confirmed the internet stayed up.
         if isinstance(result, TestResult):
             record(entry, result)
-            history.append_results([result], data_file("history.json"))
+            _keep(run.unsaved, "history",
+                  lambda: history.append_results([result], data_file("history.json")))
         identity = targets[id(entry)]
         if getattr(result, "status", "") == "PASS" and identity.key not in run.started:
             run.started.append(identity.key)
@@ -344,8 +365,7 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
         else:
             run.causes.pop(identity.key, None)
         run.current = ""
-        if save:
-            run.save(run_path)
+        keep()
         if on_game:
             on_game(entry)
 
@@ -353,14 +373,12 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
         identity = targets[id(entry)]
         run.current = identity.key
         note(f"[{run.completed + 1}/{run.total}] {identity.canonical_title}")
-        if save:
-            run.save(run_path)
+        keep()
 
     def skipped(entry: GameEntry, why: str) -> None:
         key = targets[id(entry)].key
         run.skipped[key] = run.causes[key] = why
-        if save:
-            run.save(run_path)
+        keep()
 
     errors: Dict[str, str] = {}
     halted = ""
@@ -406,8 +424,7 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
     else:
         run.status = STATUS_COMPLETE
         run.finished_at = _now()
-    if save:
-        run.save(run_path)
+    keep()
     return run
 
 
@@ -466,6 +483,8 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> st
         first += (f"The run stopped: {run.stop_reason or 'it was interrupted'}. "
                   f"{len(run.remaining)} not done.")
     lines = [first]
+    if run.unsaved:
+        lines += ["", f"Could not be saved: {', '.join(run.unsaved)}. Check free disk space."]
 
     names = {i.key: i.canonical_title for i in identities}
     groups: Dict[str, List[str]] = {}
