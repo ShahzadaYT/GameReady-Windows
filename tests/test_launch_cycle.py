@@ -310,10 +310,11 @@ def test_game_is_tried_again_when_the_internet_returns(monkeypatch):
     table = Table()
     sim = Sim(table)
     monkeypatch.setattr(environment, "internet_ok", lambda: not 20 < sim.t < 200)
-    starter = starting(table, sim, {"One": [proc(100, "One.exe")]})
-    state = queue([game("One")], table, sim, starter)
-    assert starter.started == ["One", "One"]
-    assert [r.status for _e, r in state.completed] == [lt.STATUS_PASS]
+    starter = starting(table, sim, {"One": [proc(100, "One.exe")],
+                                    "Two": [proc(101, "Two.exe")]})
+    state = queue([game("One"), game("Two")], table, sim, starter)
+    assert starter.started == ["One", "One", "Two"]
+    assert [r.status for _e, r in state.completed] == [lt.STATUS_PASS] * 2
 
 
 # -- the overnight run ---------------------------------------------------------
@@ -447,3 +448,87 @@ def test_one_per_store_picks_a_clear_game_where_there_is_one():
     entries = [game("ShyA"), game("SteamB"), game("Ea", launcher="ea"),
                game("ShyEpic", launcher="epic")]
     assert [e.name for e in lt.one_per_store(entries)] == ["SteamB", "Ea", "ShyEpic"]
+
+
+# -- PR 10 review: store apps and anti-cheat helpers are not the game ---------
+
+HELPERS = ["EAAntiCheat.GameServiceLauncher.exe", "EAAntiCheat.GameService.exe",
+           "start_protected_game.exe", "BEService_x64.exe", "G_BE.exe", "ACE-Tray.exe",
+           "SGuard64.exe", "SGuardSvc64.exe", "BEClient_x64.exe", "EasyAntiCheat_EOS.exe"]
+
+
+@pytest.mark.parametrize("name", ["G", "ShyG"])          # clear, and unknown
+def test_a_store_app_started_by_the_game_is_left_alone(name):
+    table = Table()
+    sim = Sim(table)
+    table.stubborn.add(200)                               # stays in the tray
+    entry = game(name, exe_path=rf"C:\Games\Lib\{name}\{name}.exe")
+    rows = [proc(100, f"{name}.exe"),
+            ProcInfo(pid=200, name="EADesktop.exe", ppid=100),
+            ProcInfo(pid=201, name="EACefSubProcess.exe", ppid=200)]
+    state = queue([entry], table, sim, starting(table, sim, {name: rows}))
+    result = state.completed[0][1]
+    assert result.close_method == "asked" and result.survivors == []
+    assert result.status == lt.STATUS_PASS
+    assert {pid for pid, _force in table.killed} == {100}
+    assert table.alive(200) and table.alive(201)
+
+
+@pytest.mark.parametrize("helper", HELPERS)
+def test_an_anti_cheat_helper_is_never_asked_waited_for_or_picked(helper):
+    table = Table()
+    sim = Sim(table)
+    table.stubborn.add(101)
+    folder = r"C:\Games\Lib\G"
+    rows = [proc(100, "G.exe"), proc(101, helper, folder, ppid=100)]
+    state = queue([game("G")], table, sim, starting(table, sim, {"G": rows}))
+    result = state.completed[0][1]
+    assert state.phase == "completed" and result.survivors == []
+    assert result.pid == 100
+    assert 101 not in {pid for pid, _force in table.killed}
+    assert table.alive(101)
+    assert table.terminate(101, force=True)[0] is False and table.alive(101)
+
+
+@pytest.mark.parametrize("helper", ["UnityCrashHandler64.exe", "InformationProtection.exe",
+                                    "AdobeService.exe", "GlobeClient.exe",
+                                    "Zombie Vanguard.exe", "RicochetKills.exe"])
+def test_an_ordinary_program_is_still_closed(helper):
+    table = Table()
+    sim = Sim(table)
+    rows = [proc(100, "G.exe"), proc(101, helper, r"C:\Games\Lib\G", ppid=100)]
+    queue([game("G")], table, sim, starting(table, sim, {"G": rows}))
+    assert not table.alive(100) and not table.alive(101)
+
+
+@pytest.mark.parametrize("count,waits", [(1, False), (2, True)])
+def test_no_internet_waits_only_for_a_run_of_several(monkeypatch, count, waits):
+    table = Table()
+    sim = Sim(table)
+    monkeypatch.setattr(environment, "internet_ok", lambda: False)
+    starter = starting(table, sim, {})
+    state = queue([game(f"G{i}") for i in range(count)], table, sim, starter)
+    assert state.phase == "halted" and "internet" in state.halted_reason.lower()
+    assert starter.started == [] and state.completed == []
+    assert (sim.t >= 900) if waits else (sim.t == 0)
+
+
+def test_a_single_check_that_loses_the_internet_stops_at_once(monkeypatch):
+    table = Table()
+    sim = Sim(table)
+    monkeypatch.setattr(environment, "internet_ok", lambda: sim.t < 20)
+    state = queue([game("One")], table, sim,
+                  starting(table, sim, {"One": [proc(100, "One.exe")]}))
+    assert state.phase == "halted" and state.completed == []
+    assert sim.t < 300
+
+
+def test_the_package_family_comes_from_the_launch_target_when_not_stored():
+    table = Table()
+    sim = Sim(table)
+    entry = stored_xbox(package_family_name="")
+    row = ProcInfo(pid=100, name="Unexpected.exe", package=PFN,
+                   exe_path=r"C:\Program Files\WindowsApps\x\Unexpected.exe")
+    state = queue([entry], table, sim, starting(table, sim, {entry.name: [row]}))
+    assert state.completed[0][1].status == lt.STATUS_PASS
+    assert not table.alive(100)

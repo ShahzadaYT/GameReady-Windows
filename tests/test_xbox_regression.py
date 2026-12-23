@@ -151,7 +151,8 @@ def test_manual_xbox_entry_is_still_launched_before_manual_confirmation():
 def test_prepare_for_travel_does_not_skip_verifiable_xbox_games():
     from travelready import readiness
     verifiable = d.make_xbox_entry("Verifiable", APPID, "game.exe", install_dir=XBOX_DIR)
-    blind = d.make_xbox_entry("Blind", "Pub.Game_abc!App")
+    # No package family in the target either, so nothing to match it by.
+    blind = d.make_xbox_entry("Blind", "Pub.Game!App")
     targets, skipped = readiness.prepare_targets([verifiable, blind])
     assert verifiable in targets, "an Xbox game with a known process must be prepared"
     assert blind in skipped

@@ -58,7 +58,10 @@ from .library import (
     is_pseudo_path,
 )
 from .apppaths import data_file
-from .processes import IS_WINDOWS, ProcInfo, ProcessTable, default_table
+from .processes import (
+    IS_WINDOWS, LAUNCHER_PROCESSES, ProcInfo, ProcessTable, default_table,
+    is_protected_name,
+)
 from .textnorm import leaf
 
 # --------------------------------------------------------------------------
@@ -309,6 +312,14 @@ def safe_install_dir(entry_or_path) -> str:
     return str(p)
 
 
+def package_family(entry: GameEntry) -> str:
+    """The stored family name, else the one in a ``shell:AppsFolder`` target."""
+    if entry.package_family_name:
+        return entry.package_family_name
+    match = re.match(r"shell:AppsFolder\\([^!\\]+_[^!\\]+)!", entry.launch_target or "", re.I)
+    return match.group(1) if match else ""
+
+
 def can_auto_close(entry: GameEntry) -> tuple[bool, str]:
     """Can a test reliably close what this entry launches?
 
@@ -319,7 +330,7 @@ def can_auto_close(entry: GameEntry) -> tuple[bool, str]:
     """
     if effective_launch_method(entry) == METHOD_EXE and is_valid_executable(entry.exe_path):
         return True, "launched directly"
-    if entry.package_family_name:
+    if package_family(entry):
         return True, "known app package"
     if entry.process_names():
         return True, "known process name"
@@ -569,7 +580,7 @@ def build_detection_plan(entry: GameEntry) -> DetectionPlan:
         # it produces belongs to the launcher, never to the game.
         track_launched_pid=effective_launch_method(entry) == METHOD_EXE,
         is_ea=(entry.launcher == "ea"),
-        package_family=entry.package_family_name,
+        package_family=package_family(entry),
     )
 
 
@@ -606,11 +617,13 @@ def _signals(table: ProcessTable, plan: DetectionPlan, pre_existing: set,
     if plan.process_names:
         signals.append((VERIFIED_BY_NAME, _clean(table.pids_by_names(plan.process_names))))
     if launcher_alive:
-        signals.append((VERIFIED_BY_CHILD, _clean(table.children(launcher_pid))))
+        signals.append((VERIFIED_BY_CHILD,
+                        _clean(table.children(launcher_pid, skip=LAUNCHER_PROCESSES))))
     if plan.install_dir:
         signals.append((VERIFIED_BY_INSTALL_DIR, _clean(table.pids_under(plan.install_dir))))
     if (plan.track_launched_pid and launcher_alive
-            and not table.is_launcher_infra(launcher_pid)):
+            and not table.is_launcher_infra(launcher_pid)
+            and not table.is_protected(launcher_pid)):
         signals.append((VERIFIED_BY_LAUNCHED_PID, [launcher_pid]))
     return signals
 
@@ -1094,8 +1107,13 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
     ok_all = True
     forced = False
     survivors: List[int] = []
+    def part_of_game(ref: Optional[ProcInfo]) -> bool:
+        # Store apps and anti-cheat helpers: not asked, counted or waited for.
+        return (ref is not None and ref.key not in LAUNCHER_PROCESSES
+                and not is_protected_name(ref.key))
+
     for ref in (game, launcher):
-        if ref is None:
+        if not part_of_game(ref):
             continue
         if not table.same_process(ref):
             now = table.info(ref.pid)
@@ -1116,7 +1134,7 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
 
     # Confirm all owned/matching newly spawned processes have exited before returning.
     # Held by identity: a reused PID is neither waited on nor closed.
-    owned = {r.pid: r for r in (game, launcher) if r is not None}
+    owned = {r.pid: r for r in (game, launcher) if part_of_game(r)}
     attempted_pids = set(owned)
     pre = pre_existing or set()
     deadline = clock() + max(0.0, exit_timeout)
@@ -1342,6 +1360,8 @@ def run_sequential_queue(
     def online() -> bool:
         if environment.internet_ok():
             return True
+        if len(queue) == 1:
+            return False                  # one game: the user is here; say so now
         say("No internet. Waiting up to 15 minutes for it to come back.")
         deadline = clock() + INTERNET_WAIT
         while clock() < deadline and not stopped():
@@ -1395,7 +1415,9 @@ def run_sequential_queue(
             notify()
             if not online():
                 if not stopped():
-                    halt("No internet for 15 minutes, so the run stopped. "
+                    halt("There is no internet connection, so nothing was started."
+                         if len(queue) == 1 else
+                         "No internet for 15 minutes, so the run stopped. "
                          "Nothing was recorded as started without it.")
                 return
             if on_start:
@@ -1413,8 +1435,9 @@ def run_sequential_queue(
                     if online():
                         continue
                     if not stopped():
-                        halt("The internet was lost and did not come back in 15 minutes. "
-                             f"'{entry.name}' was not recorded.")
+                        halt(("The internet was lost" if len(queue) == 1 else
+                              "The internet was lost and did not come back in 15 minutes")
+                             + f". '{entry.name}' was not recorded.")
                     return
                 result.status, result.cause = STATUS_NEEDS_YOU, "The internet kept dropping"
             drops = 0

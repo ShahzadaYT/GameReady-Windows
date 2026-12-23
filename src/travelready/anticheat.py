@@ -41,7 +41,14 @@ _GUESSED_FOLDER_SOURCES = frozenset({"shortcut", "folder"})
 
 #: In a game folder these count only as a whole word or the start of a name:
 #: "InformationProtection" contains "nprotect", "replace-guard" "ace-guard".
-_PREFIX_MARKERS = ("nprotect", "xtrap", "ace-guard", "ace-base")
+#: "AdobeService" contains "beservice", "GlobeClient" contains "beclient".
+_PREFIX_MARKERS = ("nprotect", "xtrap", "ace-guard", "ace-base", "ace-tray", "sguard",
+                   "beclient", "beservice")
+
+#: Folder-scan markers that are also ordinary words in game names. A running
+#: program wrongly taken for anti-cheat would go unseen and the next game would
+#: start on top of it; the real ones are exact names in ANTICHEAT_PROCESSES.
+_GAME_WORDS = ("vanguard", "ricochet")
 
 _YEAR_SUFFIX = re.compile(r"\s*\(\d{4}\)\s*$")
 
@@ -90,15 +97,22 @@ def _listed(entry: GameEntry):
     return snapshot["titles"].get(squash(entry.name))
 
 
-def _is_anticheat_name(name: str) -> bool:
+def is_anticheat_name(name: str, *, running: bool = False) -> bool:
+    """Is this file, folder or (``running``) program name anti-cheat?
+
+    The one definition used by the folder scan and by process protection.
+    """
     low = name.lower()
+    ignored = _GAME_WORDS if running else ()
     words = set(re.split(r"[^a-z0-9]+", low))
     return (low in ANTICHEAT_PROCESSES
             or low in ANTICHEAT_FILES
+            or low.endswith("_be.exe")             # BattlEye's "<game>_BE.exe"
             or any(marker in low for marker in ANTICHEAT_SUBSTRINGS
-                   if marker not in _PREFIX_MARKERS)
+                   if marker not in _PREFIX_MARKERS and marker not in ignored)
             or low.startswith(_PREFIX_MARKERS)
-            or not words.isdisjoint((*ANTICHEAT_WORDS, *_PREFIX_MARKERS)))
+            or not words.isdisjoint(
+                w for w in (*ANTICHEAT_WORDS, *_PREFIX_MARKERS) if w not in ignored))
 
 
 def _game_root(folder: str) -> str:
@@ -126,7 +140,7 @@ def scan_folder(folder: str, *, limit: int = SCAN_LIMIT) -> Assessment:
                     if seen > limit:
                         return Assessment(UNKNOWN, f"The game folder has more than {limit} "
                                                    f"files, so the check did not finish.")
-                    if _is_anticheat_name(item.name):
+                    if is_anticheat_name(item.name):
                         return Assessment(PROTECTED, f"Anti-cheat found in the game folder: "
                                                      f"'{item.name}'.")
                     if item.is_dir(follow_symlinks=False):

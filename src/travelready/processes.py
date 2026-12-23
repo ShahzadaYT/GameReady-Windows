@@ -100,6 +100,16 @@ class ProcInfo:
         return self.name.lower()
 
 
+def is_protected_name(name: str) -> bool:
+    """Anti-cheat, DRM or OS program: never asked to close, never forced."""
+    low = str(name or "").lower()
+    if low in PROTECTED_PROCESSES:
+        return True
+    from .anticheat import is_anticheat_name     # anticheat imports this module
+
+    return is_anticheat_name(low, running=True)
+
+
 def _started_before(a: str, b: str) -> bool:
     """True only when both start times are known and ``a`` is earlier."""
     try:
@@ -237,12 +247,14 @@ class ProcessTable:
     def alive(self, pid: int) -> bool:
         return any(p.pid == pid for p in self.snapshot())
 
-    def children(self, pid: int, _depth: int = 0) -> List[int]:
+    def children(self, pid: int, _depth: int = 0, *,
+                 skip: frozenset = frozenset()) -> List[int]:
         """Direct and descendant PIDs of ``pid`` (best effort, cycle-safe).
 
         Windows keeps a dead parent's PID on its children, so once that PID is
         reused they look like children of an unrelated process. A child cannot
-        have started before its parent; such rows are not counted.
+        have started before its parent; such rows are not counted. A program
+        named in ``skip`` is left out together with everything below it.
         """
         if _depth > 6:
             return []
@@ -250,10 +262,11 @@ class ProcessTable:
         parent = next((p for p in rows if p.pid == pid), None)
         parent_started = parent.started if parent else ""
         direct = [p.pid for p in rows if p.ppid == pid and p.pid != pid
+                  and p.key not in skip
                   and not _started_before(p.started, parent_started)]
         out = list(direct)
         for child in direct:
-            out.extend(self.children(child, _depth + 1))
+            out.extend(self.children(child, _depth + 1, skip=skip))
         # stable, de-duplicated
         seen, uniq = set(), []
         for p in out:
@@ -268,7 +281,7 @@ class ProcessTable:
 
     def is_protected(self, pid: int) -> bool:
         """True if the PID is anti-cheat, DRM or an OS/security component."""
-        return self.image_name_of(pid) in PROTECTED_PROCESSES
+        return is_protected_name(self.image_name_of(pid))
 
     # -- the one mutating operation ---------------------------------------
 
@@ -282,7 +295,7 @@ class ProcessTable:
         name = self.image_name_of(pid)
         if not name:
             return True, f"PID {pid} already gone"
-        if name in PROTECTED_PROCESSES:
+        if is_protected_name(name):
             return False, (
                 f"REFUSED: PID {pid} ({name}) is a protected anti-cheat, DRM or "
                 f"system process. TravelReady never terminates these."
@@ -322,7 +335,9 @@ class ProcessTable:
                           f"('{now.name}'), not the one TravelReady started; left alone"]
         if not self.alive(pid):
             return True, [f"PID {pid} was not running"]
-        targets = [pid] + self.children(pid)
+        # A store app the game started is not the game, nor is anything under it.
+        targets = [p for p in [pid] + self.children(pid, skip=LAUNCHER_PROCESSES)
+                   if not self.is_launcher_infra(p)]
         protected = [p for p in targets if self.is_protected(p)]
         for p in protected:
             log.append(f"REFUSED to touch protected process {p} ({self.image_name_of(p)})")

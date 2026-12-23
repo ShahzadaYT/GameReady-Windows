@@ -43,7 +43,11 @@ knows about.
 | Config files | Never written. `apply_plan` refuses, so no screen can bypass it. Change settings in the game's own menu. |
 | Undo | Still restores a backup of your original file. |
 | Lossless Scaling | Not suggested. |
+| Helper programs | Anti-cheat programs seen running (by the same names the file check uses, and BattlEye's `<game>_BE.exe`) are never asked to close, never forced and never waited for. |
 | Closing | Asked to close normally, several times, never forced. If it stays open the run names it, starts nothing else, and carries on by itself once you close it. |
+
+Store apps the game starts (EA, Ubisoft and the others) are left alone, with
+everything they start themselves.
 
 For every game: no injection, no DLL swaps, no memory reading, no launch-argument
 changes and no elevation.
