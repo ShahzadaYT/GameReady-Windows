@@ -6,8 +6,8 @@ import urllib.error
 
 import pytest
 
-from travelready import appstate, classification, gui_app, identity, offline
-from travelready.library import GameEntry, load_library
+from travelready import anticheat, appstate, classification, gui_app, identity, offline
+from travelready.library import GameEntry, effective_launch_target, load_library
 from travelready.optimiser import catalog
 
 EXE = r"C:\Program Files (x86)\Steam\steamapps\common\Ace Combat 7\Ace7Game.exe"
@@ -33,6 +33,45 @@ def test_same_program_is_one_game_launched_from_the_store(order):
     assert len(games) == 1
     assert games[0].canonical_title == "ACE COMBAT 7: SKIES UNKNOWN"
     assert games[0].best_installation().entry.id == "s"
+
+
+# A folder scan can file its find under the store's own launcher name.
+REAL_SHAPES = {
+    "steam": ("ACE COMBAT\u21227: SKIES UNKNOWN", "steam://rungameid/502500", EXE),
+    "epic": ("Alan Wake 2: Deluxe", "com.epicgames.launcher://apps/AlanWake2?action=launch&silent=true",
+             r"C:\Program Files\Epic Games\AlanWake2\AlanWake2.exe"),
+}
+
+
+@pytest.mark.parametrize("store", sorted(REAL_SHAPES))
+@pytest.mark.parametrize("order", [1, -1])
+def test_a_folder_find_under_the_stores_name_never_wins(store, order):
+    title, target, exe = REAL_SHAPES[store]
+    listed = GameEntry(id="s", name=title, launcher=store, source=store,
+                       launch_method="uri", launch_target=target, exe_path=exe.lower())
+    found = GameEntry(id="f", name="ACE COMBAT 7" if store == "steam" else "Alan Wake 2",
+                      launcher=store, source="folder", launch_method="exe", exe_path=exe,
+                      last_result="PASS", last_ready="2026-12-01T10:00:00+00:00",
+                      online_launch_at="2026-12-01T10:00:00+00:00")
+    games = identity.build_identities([listed, found][::order])
+    assert len(games) == 1
+    best = games[0].best_installation().entry
+    assert best.id == "s"
+    assert effective_launch_target(best) == target
+    assert games[0].canonical_title == title
+    assert anticheat.assess(best) == anticheat.assess(listed)
+    assert (best.last_result, best.online_launch_at) == ("PASS", "2026-12-01T10:00:00+00:00")
+
+
+@pytest.mark.parametrize("target", ["", EXE])
+def test_a_store_entry_that_starts_its_program_beats_a_folder_find(target):
+    """EA, GOG and Ubisoft list games with no store route; the source still tells."""
+    listed = GameEntry(id="s", name="Zed Full Title", launcher="gog", source="gog", exe_path=EXE)
+    found = GameEntry(id="f", name="Aaa", launcher="gog", source="folder", exe_path=EXE,
+                      launch_target=target)
+    games = identity.build_identities([found, listed])
+    assert [g.best_installation().entry.id for g in games] == ["s"]
+    assert games[0].canonical_title == "Zed Full Title"
 
 
 def test_results_of_both_entries_count():

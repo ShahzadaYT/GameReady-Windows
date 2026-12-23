@@ -146,14 +146,17 @@ class GameIdentity:
         """
         if not self.installations:
             return None
-        # A folder-scan copy of a program a store already lists is never preferred.
-        stored = {_program(i.entry) for i in self.installations if i.launcher != "other"}
-        stored.discard("")
+        # Of the entries for one program, only the most store-like may start it.
+        ranks: Dict[str, int] = {}
+        for i in self.installations:
+            program = _program(i.entry)
+            ranks[program] = max(ranks.get(program, 0), _store_rank(i.entry))
+        ranks.pop("", None)
         order = {"steam": 0, "xbox": 1, "epic": 2, "ea": 3, "ubisoft": 4,
                  "gog": 5, "battlenet": 6, "other": 9}
         return sorted(
             self.installations,
-            key=lambda i: (i.launcher == "other" and _program(i.entry) in stored,
+            key=lambda i: (_store_rank(i.entry) < ranks.get(_program(i.entry), 0),
                            0 if i.can_verify else 1,
                            order.get(i.launcher, 8),
                            i.entry.name.lower()),
@@ -203,12 +206,29 @@ def _canonical_title(entries: Sequence[GameEntry]) -> str:
     return sorted(entries, key=score)[0].name
 
 
+#: ``source`` values meaning a store's own list of installed games named it.
+CATALOGUE_SOURCES = frozenset({"steam", "epic", "gog", "ea", "ubisoft", "battlenet", "xbox"})
+
+
 def _program(entry: GameEntry) -> str:
     """The program an entry starts, comparably; "" when it names none."""
     path = str(entry.exe_path or "").strip()
     if not path or is_pseudo_path(path):
         return ""
     return ntpath.normcase(ntpath.normpath(path))      # Windows rules on any host
+
+
+def _store_rank(entry: GameEntry) -> int:
+    """How much an entry is the store's own, by what it can do, not its ``launcher``:
+    a folder scan files its finds under the store's name too.
+
+    2: it starts through the store (a store URI or app ID). 1: a store's list
+    named it but it starts its program (EA, GOG, Ubisoft). 0: found on disk.
+    """
+    target = str(entry.launch_target or "").strip()
+    if entry.app_user_model_id or (target and is_pseudo_path(target)):
+        return 2
+    return int(str(entry.source or "").strip().lower() in CATALOGUE_SOURCES)
 
 
 def _join_same_program(grouped: Dict[str, List[GameEntry]], order: List[str]):
@@ -224,7 +244,7 @@ def _join_same_program(grouped: Dict[str, List[GameEntry]], order: List[str]):
             program = _program(entry)
             if program:
                 holders.setdefault(program, []).append(key)
-                if entry.launch_target:
+                if _store_rank(entry) == 2:      # only store routes can conflict
                     targets.setdefault(program, set()).add(entry.launch_target.lower())
     joined, moved = set(), {}
     for program, keys in holders.items():
@@ -236,7 +256,7 @@ def _join_same_program(grouped: Dict[str, List[GameEntry]], order: List[str]):
                 joined.add(keys[0])
             continue
         # The store entry's key survives, so what is filed under it still fits.
-        keys.sort(key=lambda k: all(e.launcher == "other" for e in grouped[k]))
+        keys.sort(key=lambda k: -max(map(_store_rank, grouped[k])))
         keep = keys[0]
         for key in keys[1:]:
             grouped[keep] += grouped.pop(key)
@@ -303,7 +323,8 @@ def build_identities(entries: Sequence[GameEntry],
     identities: List[GameIdentity] = []
     for key in order:
         group = grouped[key]
-        stored = [e for e in group if e.launcher != "other"] if key in joined else []
+        top = max(map(_store_rank, group))
+        stored = [e for e in group if _store_rank(e) == top] if key in joined and top else []
         canonical = _canonical_title(stored or group)
         identity = GameIdentity(
             key=key,
