@@ -48,6 +48,12 @@ SAMPLE_UNREAL_INI = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _sample_profiles(monkeypatch):
+    """Stand-in profile data; none is shipped."""
+    monkeypatch.setattr("travelready.optimiser.profiles.BUNDLED_PROFILE_DIR",
+                        Path(__file__).parent / "fixtures" / "profiles")
+
 # ============================================================================
 # 1. Bundled Profiles & Unsupported Format Classification
 # ============================================================================

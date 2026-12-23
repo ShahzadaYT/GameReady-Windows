@@ -91,6 +91,8 @@ def test_game_card_grid_dpi_normalized_columns(tmp_path):
 def test_per_card_profile_hint_isolated_per_game(tmp_path, monkeypatch):
     """Each card derives its own profile_hint instead of leaking the last game's label."""
     monkeypatch.setenv("TRAVELREADY_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("travelready.optimiser.profiles.BUNDLED_PROFILE_DIR",
+                        FIXTURES / "profiles")
     entries = [
         {
             "id": "steam_1091500",

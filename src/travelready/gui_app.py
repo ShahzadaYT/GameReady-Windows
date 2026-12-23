@@ -3495,8 +3495,8 @@ class TravelReadyGUI:
         current_vals: Dict[str, str] = {}
         if inspection is not None:
             for f in getattr(inspection, "files", ()) or ():
-                for k, v in (getattr(f, "current_values", {}) or {}).items():
-                    current_vals[k] = str(v)
+                for k, v in (getattr(f, "values", {}) or {}).items():
+                    current_vals[k] = v.display()
 
         seen_keys = set()
         if rec_set is not None:

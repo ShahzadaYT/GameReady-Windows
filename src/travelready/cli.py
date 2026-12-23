@@ -12,9 +12,12 @@ Commands
 ``status``            readiness dashboard
 ``report``            the trip report
 ``history``           recent test results
-``settings show``     read-only: current vs recommended, with safety classes
+``settings show``     current vs proposed for a preset; writes no game file
 ``settings dry-run``  print the exact diff a write would produce
-``settings apply``    apply approved SAFE changes (asks first unless --yes)
+``settings apply``    apply a preset with a backup (asks first unless --yes)
+``settings undo``     put the settings file back
+``settings preset``   choose battery, balanced or performance
+``catalog check``     validate every game file
 ``settings restore``  restore a configuration backup
 ``settings permission``  show or record whether ROG Ally Life may be synced
 ``device``            which device this is, and how GameReady decided
@@ -50,6 +53,7 @@ from .library import (
     import_games, load_library, load_scan_folders, merge_library_updates,
     save_library,
 )
+from .optimiser import catalog as opt_catalog
 from .optimiser import diff as opt_diff
 from .optimiser import profiles as opt_profiles
 from .optimiser import transaction as opt_tx
@@ -644,23 +648,32 @@ def cmd_settings_source(args) -> int:
     return 0
 
 
+def _preview(args, entry):
+    prefs = preferences.Preferences.load()
+    device = getattr(args, "device", "auto")
+    return opt_catalog.preview(
+        entry, args.preset or opt_catalog.preset_for(entry, prefs),
+        device=None if device == "auto" else device, online=not args.offline)
+
+
+def _print_preview(result) -> None:
+    print(f"{result.game} - {result.preset.title()} preset")
+    print(f"Source: {result.source}")
+    if result.source_url:
+        print(f"  {result.source_url}")
+    for row in result.rows:
+        how = "" if row.applicable else "  (set in the game's menu)"
+        print(f"  {row.setting:<20} {row.current or '-':>8} -> {row.proposed}{how}")
+    for note in result.notes:
+        print(f"Note: {note}")
+    print("Can be applied." if result.can_apply else f"Not applied: {result.reason}")
+
+
 def cmd_settings_show(args) -> int:
     entry = _entry_for(args)
     if entry is None:
         return 2
-    store = opt_profiles.ProfileStore.load()
-    if store.errors:
-        for error in store.errors:
-            print(f"! profile error: {error}", file=sys.stderr)
-    plan = opt_diff.plan_for_game(entry, store, resolver=_resolver(args),
-                                  mode=getattr(args, "mode", None))
-    print(opt_diff.render_plan(plan))
-    if plan.profile is None:
-        cache = ProfileCache()
-        print(f"\nCached {SOURCE_NAME} games: {len(cache.index.entries)}"
-              f"   locally imported profiles: {len(store)}")
-        print(_no_cache_hint())
-        print(f"Look it up at: {opt_profiles.rog_ally_life_search_url(entry.name)}")
+    _print_preview(_preview(args, entry))
     return 0
 
 
@@ -668,17 +681,8 @@ def cmd_settings_dry_run(args) -> int:
     entry = _entry_for(args)
     if entry is None:
         return 2
-    plan = opt_diff.plan_for_game(entry, resolver=_resolver(args),
-                                  mode=getattr(args, "mode", None))
-    if not plan.applicable():
-        print("No SAFE changes to make.")
-        for warning in plan.warnings:
-            print(f"  {warning}")
-        return 0
-    for path in sorted({c.file_path for c in plan.applicable()}):
-        run = opt_tx.dry_run(plan, path)
-        print(f"--- {path}")
-        print(run.diff if run.ok else "  " + "; ".join(run.errors))
+    result = _preview(args, entry)
+    print(opt_catalog.diff(entry, result) or f"Nothing to change: {result.reason}")
     return 0
 
 
@@ -686,41 +690,74 @@ def cmd_settings_apply(args) -> int:
     entry = _entry_for(args)
     if entry is None:
         return 2
-    plan = opt_diff.plan_for_game(entry, resolver=_resolver(args),
-                                  mode=getattr(args, "mode", None))
-    applicable = plan.applicable()
-    if not applicable:
-        print("No SAFE changes to apply.")
-        print(opt_diff.render_plan(plan))
+    result = _preview(args, entry)
+    _print_preview(result)
+    if not result.can_apply:
         return 0
-
-    print(opt_diff.render_plan(plan))
-    for path in sorted({c.file_path for c in applicable}):
-        run = opt_tx.dry_run(plan, path)
-        print(f"\n--- exact changes to {path} ---")
-        print(run.diff if run.ok else "; ".join(run.errors))
-
+    print(opt_catalog.diff(entry, result))
     if not args.yes:
-        answer = input("\nApply these SAFE changes? [y/N] ").strip().lower()
+        answer = input("\nApply these changes? [y/N] ").strip().lower()
         if answer not in ("y", "yes"):
             print("Nothing was changed.")
             return 0
-    for change in applicable:
-        change.approved = True
+    try:
+        record = opt_catalog.apply(entry, result)
+    except opt_tx.TransactionError as exc:
+        print(f"Not applied: {exc}", file=sys.stderr)
+        return 1
+    except opt_tx.CriticalRestoreError as exc:
+        print(f"CRITICAL: {exc}", file=sys.stderr)
+        return 3
+    print(f"Applied {', '.join(record.applied)} to {record.file_path}")
+    print(f"Backup: {record.backup['backup_path']}")
+    return 0
 
-    exit_code = 0
-    for path in sorted({c.file_path for c in applicable}):
-        try:
-            record = opt_tx.apply_plan(entry, plan, path, applicable)
-            print(f"Applied {', '.join(record.applied)} to {path}")
-            print(f"Backup: {record.backup['backup_path']}")
-        except opt_tx.TransactionError as exc:
-            print(f"Not applied: {exc}", file=sys.stderr)
-            exit_code = 1
-        except opt_tx.CriticalRestoreError as exc:
-            print(f"CRITICAL: {exc}", file=sys.stderr)
-            return 3
-    return exit_code
+
+def cmd_settings_undo(args) -> int:
+    entry = _entry_for(args)
+    if entry is None:
+        return 2
+    try:
+        record = opt_catalog.undo(entry)
+    except opt_tx.TransactionError as exc:
+        print(f"Not undone: {exc}", file=sys.stderr)
+        return 1
+    except opt_tx.CriticalRestoreError as exc:
+        print(f"CRITICAL: {exc}", file=sys.stderr)
+        return 3
+    print(f"Restored {record.file_path}")
+    return 0
+
+
+def cmd_settings_preset(args) -> int:
+    """Choose the library's preset, or one game's own."""
+    prefs = preferences.Preferences.load()
+    if args.game:
+        entry = _entry_for(args)
+        if entry is None:
+            return 2
+        if args.name == "default":
+            prefs.game_presets.pop(entry.id, None)
+        else:
+            prefs.game_presets[entry.id] = args.name
+    elif args.name == "default":
+        print("'default' clears one game's choice; name the game.", file=sys.stderr)
+        return 2
+    else:
+        prefs.preset = args.name
+    prefs.save()
+    print(f"{args.game or 'Library'}: {args.name}")
+    return 0
+
+
+def cmd_catalog_check(args) -> int:
+    problems = opt_catalog.check(args.directory)
+    for problem in problems:
+        print(problem, file=sys.stderr)
+    if problems:
+        return 1
+    print("All game files are valid.")
+    return 0
 
 
 def cmd_settings_restore(args) -> int:
@@ -972,6 +1009,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="'auto' hands the decision back to TravelReady")
     p.set_defaults(func=cmd_mark)
 
+    catalog = sub.add_parser("catalog", help="the per-game settings files")
+    csub = catalog.add_subparsers(dest="catalog_command", required=True)
+    sp = csub.add_parser("check", help="validate every game file")
+    sp.add_argument("directory", nargs="?")
+    sp.set_defaults(func=cmd_catalog_check)
+
     settings = sub.add_parser("settings", help="game settings optimisation")
     ssub = settings.add_subparsers(dest="settings_command", required=True)
 
@@ -984,9 +1027,18 @@ def build_parser() -> argparse.ArgumentParser:
                         default="auto",
                         help="plan for this device instead of the one detected")
 
-    sp = ssub.add_parser("show", help="current vs recommended (read-only)")
-    sp.add_argument("game")
-    add_mode(sp)
+    def add_preset(p_):
+        p_.add_argument("game")
+        p_.add_argument("--preset", choices=opt_catalog.PRESETS,
+                        help="instead of the saved choice")
+        p_.add_argument("--offline", action="store_true",
+                        help="use only cached Deck Verified reports")
+        p_.add_argument("--device", choices=["auto", *KNOWN_DEVICES, DEVICE_UNKNOWN],
+                        default="auto",
+                        help="plan for this device instead of the one detected")
+
+    sp = ssub.add_parser("show", help="current vs proposed (writes no game file)")
+    add_preset(sp)
     sp.set_defaults(func=cmd_settings_show)
 
     sp = ssub.add_parser("update", help=f"refresh the {SOURCE_NAME} cache")
@@ -1024,15 +1076,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.set_defaults(func=cmd_settings_source)
 
     sp = ssub.add_parser("dry-run", help="print the exact diff a write would make")
-    sp.add_argument("game")
-    add_mode(sp)
+    add_preset(sp)
     sp.set_defaults(func=cmd_settings_dry_run)
 
-    sp = ssub.add_parser("apply", help="apply approved SAFE changes")
-    sp.add_argument("game")
+    sp = ssub.add_parser("apply", help="apply a preset, with a backup")
+    add_preset(sp)
     sp.add_argument("--yes", action="store_true", help="skip the confirmation prompt")
-    add_mode(sp)
     sp.set_defaults(func=cmd_settings_apply)
+
+    sp = ssub.add_parser("undo", help="put a game's settings file back")
+    sp.add_argument("game")
+    sp.set_defaults(func=cmd_settings_undo)
+
+    sp = ssub.add_parser("preset", help="choose battery, balanced or performance")
+    sp.add_argument("name", choices=[*opt_catalog.PRESETS, "default"])
+    sp.add_argument("game", nargs="?")
+    sp.set_defaults(func=cmd_settings_preset)
 
     sp = ssub.add_parser("restore", help="restore a configuration backup")
     sp.add_argument("game", nargs="?")

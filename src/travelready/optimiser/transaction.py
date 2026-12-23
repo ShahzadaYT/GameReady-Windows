@@ -120,8 +120,14 @@ def create_backup(path: str, game_name: str = "",
     target_dir = Path(directory) if directory else backups_dir()
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     slug = "".join(c if c.isalnum() else "-" for c in (game_name or "game")).strip("-")
-    target_dir = target_dir / f"{slug}-{stamp}"
-    target_dir.mkdir(parents=True, exist_ok=True)
+    # Never reuse a folder: a second write in the same second would replace
+    # the only copy of the original.
+    folder, n = target_dir / f"{slug}-{stamp}", 1
+    while folder.exists():
+        n += 1
+        folder = target_dir / f"{slug}-{stamp}-{n:03}"
+    target_dir = folder
+    target_dir.mkdir(parents=True)
     destination = target_dir / source.name
 
     shutil.copy2(source, destination)
@@ -521,7 +527,7 @@ def dry_run(plan: ChangePlan, file_path: str,
         result.errors.append(getattr(document, "parse_note", "File could not be parsed."))
         return result
 
-    schema = schema_for_file(file_path)
+    schema = None if plan.file_values else schema_for_file(file_path)
     for change in selected:
         if change.safety != SAFE:
             result.errors.append(
@@ -679,7 +685,7 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     # 7 & 8 — build the new content in memory
     try:
         document = load_document(resolved)
-        schema = schema_for_file(resolved)
+        schema = None if plan.file_values else schema_for_file(resolved)
         for change in selected:
             _apply_to_document(document, change, schema)
         new_bytes = document.to_bytes()

@@ -32,4 +32,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "travelready" = ["data/anticheat/*"]
-"travelready.optimiser" = ["data/profiles/*.json", "data/profiles/*.md", "data/kb/*.json"]
+"travelready.optimiser" = ["data/profiles/*.md", "data/kb/*.json", "data/games/*.json"]

@@ -88,27 +88,29 @@ def test_export_and_reimport(capsys, library, tmp_path):
     assert code == 0
 
 
-def test_settings_show_says_when_no_profile_exists(capsys, library):
-    code, out, _ = run(capsys, "--library", library, "-q",
-                       "settings", "show", "Mafia: Definitive Edition")
+def test_settings_show_estimates_for_a_game_without_a_file(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "settings", "show",
+                       "Mafia: Definitive Edition", "--offline")
     assert code == 0
-    assert "NOT FOUND" in out
-    assert "rogallylife.com" in out
-    assert "Cached ROG Ally Life games: 0" in out
-    assert "locally imported profiles: 5" in out
-    # Sync is off until permission is recorded, so the hint says so.
-    assert "settings permission" in out
-    assert "settings update" not in out
+    assert "Estimate, not tested on this game" in out
+    assert "set in the game's menu" in out and "Not applied:" in out
 
 
-def test_settings_show_suggests_an_update_once_sync_is_allowed(capsys, library):
-    from travelready.preferences import set_rogallylife_sync
+def test_settings_preset_is_saved_and_used(capsys, library):
+    from travelready.preferences import Preferences
 
-    set_rogallylife_sync(True, note="test")
-    code, out, _ = run(capsys, "--library", library, "-q",
-                       "settings", "show", "Mafia: Definitive Edition")
-    assert code == 0
-    assert "settings update" in out
+    assert run(capsys, "settings", "preset", "battery")[0] == 0
+    assert Preferences.load().preset == "battery"
+    _, out, _ = run(capsys, "--library", library, "-q", "settings", "apply",
+                    "Mafia: Definitive Edition", "--offline", "--yes")
+    assert "Battery preset" in out
+
+
+def test_catalog_check(capsys, tmp_path):
+    assert run(capsys, "catalog", "check")[0] == 0
+    (tmp_path / "bad.json").write_text("{", encoding="utf-8")
+    code, _, err = run(capsys, "catalog", "check", str(tmp_path))
+    assert code == 1 and "bad.json" in err
 
 
 def test_settings_update_refuses_without_permission(capsys):
@@ -149,7 +151,7 @@ def test_device_command_saves_and_clears_a_choice(capsys, monkeypatch):
 
 
 def test_settings_show_reports_an_ambiguous_name(capsys, library):
-    code, _, err = run(capsys, "--library", library, "-q", "settings", "show", "DOOM")
+    code, _, err = run(capsys, "--library", library, "-q", "settings", "show", "DOOM", "--offline")
     assert code == 2
     assert "matched" in err
 
