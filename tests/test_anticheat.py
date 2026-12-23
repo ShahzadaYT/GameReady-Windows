@@ -378,3 +378,47 @@ def test_a_whole_test_run_leaves_a_real_protected_process_running(tmp_path):
         for proc in started:
             proc.kill()
             proc.wait()
+
+
+# -- PR 9 review -------------------------------------------------------------
+
+@pytest.mark.parametrize("name", [
+    "Call of Duty\u00ae: Modern Warfare\u00ae III",
+    "Call of Duty\u00ae: Modern Warfare\u00ae II",
+    "Call of Duty\u00ae: Modern Warfare\u00ae",
+])
+def test_a_listed_title_with_a_year_matches_without_it(tmp_path, name):
+    entry = GameEntry(name=name, launcher="ubisoft", source="ubisoft",
+                      install_dir=str(game_folder(tmp_path)))
+    assert ac.assess(entry).status == ac.PROTECTED
+
+
+@pytest.mark.parametrize("marker", [
+    "BEClient_x64.dll", "BEService_x64.exe", "start_protected_game.exe",
+    "eac_server64.dll", "ACE-Guard/a.bin", "ACE-Base64.dll", "AceAntibotClient/a.bin",
+    "HoYoKProtect.sys", "NeacSafe64.sys", "NEP2.dll", "equ8.dll", "equ8_conf.json",
+    "client.x64.equ8.dll", "randgrid.sys", "atvi-randgrid_sr.sys", "xigncode/x3.xem",
+    "xhunter1.sys", "npggNT.des", "GameGuard.des", "nProtect.ini", "XTrap/a.bin",
+    "XTrapVa.dll", "HShield/HSInst.dll", "BlackCall64.aes", "BlackCat64.sys",
+    "BlackCipher/a.bin", "TP3Helper.exe", "TenSafe.exe", "PnkBstrA.exe", "pbsvc.exe",
+    "pbsv.dll", "anybrainSDK.dll", "Cerebro.dll", "FredaikisAntiCheat/a.bin",
+    "EAAntiCheat.Installer.exe",
+])
+def test_each_anticheat_marker_is_found(tmp_path, marker):
+    found = ac.scan_folder(str(game_folder(tmp_path, marker)))
+    assert found.status == ac.PROTECTED, found.reason
+
+
+@pytest.mark.parametrize("innocent", [
+    "InformationProtectionStrings0.js", "BoxTrap.png", "replace-guard.dll",
+    "surface-base.dll", "sequ80.pak",
+])
+def test_an_innocent_file_is_not_a_marker(tmp_path, innocent):
+    assert ac.scan_folder(str(game_folder(tmp_path, innocent))).status == ac.CLEAR
+
+
+def test_an_unlisted_battlenet_game_is_never_clear(tmp_path):
+    entry = GameEntry(name="Hearthstone", launcher="battlenet", source="battlenet",
+                      install_dir=str(game_folder(tmp_path)))
+    verdict = ac.assess(entry)
+    assert verdict.status == ac.UNKNOWN and "Warden" in verdict.reason

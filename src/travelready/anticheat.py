@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .apppaths import resource_dir
 from .library import GameEntry
-from .optimiser.safety import ANTICHEAT_SUBSTRINGS, ANTICHEAT_WORDS
+from .optimiser.safety import ANTICHEAT_FILES, ANTICHEAT_SUBSTRINGS, ANTICHEAT_WORDS
 from .processes import ANTICHEAT_PROCESSES
 from .textnorm import squash
 
@@ -38,6 +38,12 @@ _PROGRAM_DIRS = frozenset({
 
 #: Discovery sources whose install folder is only where the program sits.
 _GUESSED_FOLDER_SOURCES = frozenset({"shortcut", "folder"})
+
+#: In a game folder these count only as a whole word or the start of a name:
+#: "InformationProtection" contains "nprotect", "replace-guard" "ace-guard".
+_PREFIX_MARKERS = ("nprotect", "xtrap", "ace-guard", "ace-base")
+
+_YEAR_SUFFIX = re.compile(r"\s*\(\d{4}\)\s*$")
 
 _STEAM_ID = re.compile(r"steam://(?:rungameid|run)/(\d+)|Steam AppID (\d+)", re.I)
 _EPIC_NAMESPACE = re.compile(r"apps/([^%:/?]+)(?:%3A|:)|Epic namespace (\S+)", re.I)
@@ -64,6 +70,10 @@ def _snapshot() -> dict:
         if (stores.get("epic") or {}).get("namespace"):
             ids["epic", stores["epic"]["namespace"].lower()] = game
         titles[squash(game["name"])] = game
+    # "Modern Warfare III (2023)" is installed without the year. Every row is a
+    # protected game, so a collision cannot make anything less safe.
+    for game in data["games"]:
+        titles.setdefault(squash(_YEAR_SUFFIX.sub("", game["name"])), game)
     titles.pop("", None)
     return {"meta": data["meta"], "ids": ids, "titles": titles}
 
@@ -82,9 +92,13 @@ def _listed(entry: GameEntry):
 
 def _is_anticheat_name(name: str) -> bool:
     low = name.lower()
+    words = set(re.split(r"[^a-z0-9]+", low))
     return (low in ANTICHEAT_PROCESSES
-            or any(marker in low for marker in ANTICHEAT_SUBSTRINGS)
-            or not set(re.split(r"[^a-z0-9]+", low)).isdisjoint(ANTICHEAT_WORDS))
+            or low in ANTICHEAT_FILES
+            or any(marker in low for marker in ANTICHEAT_SUBSTRINGS
+                   if marker not in _PREFIX_MARKERS)
+            or low.startswith(_PREFIX_MARKERS)
+            or not words.isdisjoint((*ANTICHEAT_WORDS, *_PREFIX_MARKERS)))
 
 
 def _game_root(folder: str) -> str:
@@ -144,6 +158,10 @@ def assess(entry: GameEntry) -> Assessment:
         return Assessment(UNKNOWN, "TravelReady does not know which folder this game is "
                                    "installed in.")
     found = scan_folder(folder)
+    if found.status == CLEAR and entry.launcher == "battlenet":
+        return Assessment(UNKNOWN, "Battle.net games can use Blizzard's Warden, which "
+                                   "leaves no file to find, so this game cannot be "
+                                   "checked.")
     if found.status == CLEAR and entry.source in _GUESSED_FOLDER_SOURCES:
         return Assessment(UNKNOWN, "The install folder was guessed from where the program "
                                    "is, so anti-cheat could be elsewhere in the game.")

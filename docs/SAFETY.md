@@ -34,7 +34,8 @@ knows about.
   games that *have* anti-cheat, so absence from it proves nothing.
 * **The file check** reads names in the game's install folder and opens nothing.
   `clear` needs that check to finish. A missing, empty or unreadable folder, a
-  linked folder, too many files, or an install folder that was only guessed from
+  linked folder, too many files, a Battle.net game (Blizzard's Warden leaves no
+  file to find), or an install folder that was only guessed from
   a shortcut or folder scan gives `unknown`.
 
 | For a protected or unknown game | |
