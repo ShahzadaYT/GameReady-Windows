@@ -94,7 +94,8 @@ def test_merging_duplicates_keeps_the_proof():
 
 
 @pytest.mark.parametrize("days_ago,back_in,expected", [
-    (0, 30, offline.LAUNCHED), (0, 31, offline.EXPIRES),
+    (0, 29, offline.LAUNCHED), (0, 30, offline.EXPIRES),
+    (30, 0, offline.EXPIRES), (29, 0, offline.LAUNCHED),
     (31, None, offline.EXPIRES), (10, None, offline.LAUNCHED)])
 def test_expiry_is_compared_with_the_return_date(days_ago, back_in, expected):
     back = TODAY + timedelta(days=back_in) if back_in is not None else None
@@ -179,6 +180,42 @@ def test_a_bad_permission_date_is_refused(bad):
     with pytest.raises(ValueError):
         offline.set_trip(xbox_offline_since=bad)
     assert Preferences.load().xbox_offline_since == ""
+
+
+@pytest.mark.parametrize("why,proof", [
+    ("another Windows build", dict(offline_verified_build="26100.1")),
+    ("no build recorded", dict()),
+    ("before permission", dict(offline_verified_build=BUILD)),
+])
+def test_an_old_xbox_proof_does_not_count(why, proof):
+    old = launched("xbox", offline_verified_at=stamp(9), **proof)
+    since = stamp(5) if why == "before permission" else stamp(40)
+    assert offline.evaluate(old, trip(xbox_offline_since=since)).status == offline.LAUNCHED
+
+
+def test_a_current_xbox_proof_counts():
+    proven = launched("xbox", offline_verified_at=stamp(), offline_verified_build=BUILD)
+    assert offline.evaluate(proven, trip(xbox_offline_since=stamp(40))).status == offline.PROVEN
+
+
+def test_other_stores_keep_their_proof_across_windows_updates():
+    proven = launched(offline_verified_at=stamp(9), offline_verified_build="26100.1")
+    assert offline.evaluate(proven, trip()).status == offline.PROVEN
+
+
+def test_a_rehearsal_records_its_own_build(monkeypatch):
+    monkeypatch.setattr(environment, "network_answers", lambda: False)
+    one, table, sim, starter = one_game(online_launch_at=stamp(), windows_build="26100.1")
+    run(None, one, table, sim, starter, offline=True)
+    assert one.offline_verified_build == BUILD
+    assert one.windows_build == "26100.1"          # still the online launch's
+
+
+def test_merging_keeps_a_proof_with_its_own_build():
+    kept, _, _ = merge_library_updates(
+        [launched(offline_verified_at=stamp()),
+         launched(offline_verified_at=stamp(9), offline_verified_build="26100.1")], [])
+    assert kept[0].offline_verified_build == ""
 
 
 # -- Battle.net --------------------------------------------------------------
@@ -312,6 +349,25 @@ def test_doctor_still_probes_the_source(monkeypatch):
                         lambda: environment.Capability("network", False, "down"))
     report = doctor.run_doctor(env=environment.offline_environment())
     assert any(f.detail == "down" for f in report.findings)
+
+
+def test_a_rehearsal_with_nothing_to_do_says_why():
+    entries = [game("Never", launcher="epic"), game("Also", launcher="steam"),
+               game("Done", launcher="gog", online_launch_at=stamp(),
+                    offline_verified_at=stamp(), last_result="PASS")]
+    state = prepare_run.run_rehearsal(build_identities(entries))
+    assert "Nothing was rehearsed" in state.halted_reason
+    assert "2 not launched online yet" in state.halted_reason
+    assert "1 already proven offline" in state.halted_reason
+
+
+def test_the_rehearse_command_fails_when_nothing_was_rehearsed(monkeypatch, capsys):
+    from travelready import apppaths, cli
+
+    save_library([game("Never")], apppaths.data_file("games.json"))
+    monkeypatch.setattr(environment, "network_answers", lambda: False)
+    assert cli.main(["rehearse"]) == 1
+    assert "Nothing was rehearsed" in capsys.readouterr().err
 
 
 # -- the older screens read the same engine ----------------------------------

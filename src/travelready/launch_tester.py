@@ -1267,11 +1267,11 @@ def record(entry: GameEntry, result: TestResult) -> None:
     entry.last_ready = result.finished_at
     if result.network == "online":
         entry.online_launch_at = result.finished_at
+        entry.windows_build = environment.windows_build()
     elif result.network == "offline":
         entry.offline_verified_at = result.finished_at
+        entry.offline_verified_build = environment.windows_build()
         entry.offline_failed_at = ""
-    if result.network:
-        entry.windows_build = environment.windows_build()
 
 
 def _append_log(lines: Sequence[str]) -> None:

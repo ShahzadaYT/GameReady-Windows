@@ -151,8 +151,9 @@ class GameEntry:
     #: Last rehearsal with the internet off: passed, or failed.
     offline_verified_at: str = ""
     offline_failed_at: str = ""
-    #: Windows build of the last pass.
+    #: Windows build of the last online pass, and of the last offline one.
     windows_build: str = ""
+    offline_verified_build: str = ""
     #: Xbox only: "owned" gives the one-year window; anything else 30 days.
     ownership: str = ""
 
@@ -393,8 +394,11 @@ def _absorb(keep: GameEntry, other: GameEntry) -> None:
         keep.category_override = other.category_override
     if not keep.last_result and other.last_result:
         keep.last_result, keep.last_ready = other.last_result, other.last_ready
-    for fieldname in ("online_launch_at", "offline_verified_at",
-                      "offline_failed_at", "windows_build", "ownership"):
+    if not keep.offline_verified_at:      # a proof keeps its own build
+        keep.offline_verified_at = other.offline_verified_at
+        keep.offline_verified_build = other.offline_verified_build
+    for fieldname in ("online_launch_at", "offline_failed_at",
+                      "windows_build", "ownership"):
         if not getattr(keep, fieldname) and getattr(other, fieldname):
             setattr(keep, fieldname, getattr(other, fieldname))
     if keep.mode == "manual" and keep.process_names():

@@ -428,6 +428,7 @@ settings; measured FPS.
 ### Phase 5. Interface
 - Build the three screens on the existing `ui/` theme, D-pad navigation included. Delete the old GUI; aim for `gui_app.py` under 800 lines.
 - Add the preset picker and **Optimise**.
+- Trip screen order: ask the return date first, plan once, show exactly that list, then run that same plan (`run_preparation(plan=...)`).
 - Before coding, show the user a mock-up of Trip and Game detail and get a yes.
 - Fixes D1–D3, D5.
 

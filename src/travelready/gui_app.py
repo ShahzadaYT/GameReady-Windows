@@ -2158,7 +2158,7 @@ class TravelReadyGUI:
                     self._refresh()
                     self._set_status(payload or "Rehearsal finished.")
                     if payload:
-                        messagebox.showwarning("Rehearsal stopped", payload)
+                        messagebox.showwarning("Rehearsal", payload)
                 elif kind == "doctor":
                     self._on_doctor(payload)
                 elif kind == "hardware_context":
@@ -2437,17 +2437,13 @@ class TravelReadyGUI:
             reverify_ready=self.settings.reverify_ready,
             resume=resume,
         )
-        asked = False
+        # The return date changes what is worth launching, so ask before planning.
+        if options.launch and not self._ask_trip(identities):
+            return
+        plan = None
         if not resume:
-            targets, skipped = prepare_run.plan_run(
+            plan = targets, skipped = prepare_run.plan_run(
                 identities, options, env=self.environment, resolver=self.resolver)
-            if not targets and options.launch:
-                # A later return date can make a launch worth doing again.
-                if not self._ask_trip(identities):
-                    return
-                asked = True
-                targets, skipped = prepare_run.plan_run(
-                    identities, options, env=self.environment, resolver=self.resolver)
             if not targets:
                 messagebox.showinfo(
                     "Nothing to launch",
@@ -2481,8 +2477,6 @@ class TravelReadyGUI:
                 return
 
         if options.launch:
-            if not asked and not self._ask_trip(identities):
-                return
             blockers, warnings = prepare_run.preflight()
             if blockers:
                 messagebox.showwarning("Not ready to start", "\n\n".join(blockers))
@@ -2496,7 +2490,7 @@ class TravelReadyGUI:
             try:
                 run = prepare_run.run_preparation(
                     identities, options, env=self.environment,
-                    resolver=self.resolver,
+                    resolver=self.resolver, plan=plan,
                     # Also on the status bar, so a game left open is named there.
                     on_progress=lambda m: (self.ui_queue.put(("log", m)),
                                            self.ui_queue.put(("status", m.strip()))),

@@ -188,6 +188,11 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
                          "on; launches from before that do not count.")
         if trip.windows_build and entry.windows_build != trip.windows_build:
             return needs("Windows was updated since the last launch. Launch it again.")
+        # A rehearsal from before either change proves nothing now.
+        if proven and (proven < allowed or (
+                trip.windows_build
+                and entry.offline_verified_build != trip.windows_build)):
+            proven = None
     if online is None and proven is None:
         if result == "PASS":
             return needs("Launched, not confirmed online. Launch it again.")
@@ -205,7 +210,8 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
             return needs(f"Launch it online so the {days} days can be counted.")
         launched_on = online.astimezone().date()
         expires = launched_on + timedelta(days=days)
-        if expires < max(trip.return_date or trip.today, trip.today):
+        # The last day does not count: the hours may already have run out.
+        if expires <= max(trip.return_date or trip.today, trip.today):
             return GameStatus(EXPIRES, f"The {days}-day window ends {expires:%d %b %Y}.",
                               expires, launch_again=launched_on < trip.today)
     limit = (f"Good until {expires:%d %b %Y}." if expires
