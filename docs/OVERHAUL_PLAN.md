@@ -3,23 +3,23 @@
 Written 2026-12-23 against `origin/feature/gaming-gui-redesign` (`9204dd9`, v0.6.0).
 Part 1 is the audit, Part 2 the review, Part 3 the improved design, Part 4 the
 work orders for Sonnet that produce the final product.
-Updated the same day with the user's decisions (below). Phase 0 is merged into
+Updated the same day with the user's decisions (below). Phases 0 and 1 are merged into
 `overhaul/main` (PR 8).
 
 **The product in one sentence:** one hub that lists every game on a Windows
-handheld, proves each one starts offline before a trip, and sets the game and the
-handheld to Low power, Balanced or High performance with one button; it never
-edits a game that has anti-cheat.
+handheld, proves each one starts offline before a trip, and applies Battery,
+Balanced or Performance game settings with one button; it never edits a game that
+has anti-cheat.
 
 ### Decisions by the user (2026-12-23)
 
 | Question | Decision |
 |---|---|
-| Does the app change the handheld's power mode? | **Yes**: the maker's own modes only, before launch, restored after. No custom watts, no change during play. |
+| Does the app change the handheld's power mode? | **No.** The handheld has its own power selector. The app only offers three sets of game settings: Battery, Balanced and Performance. |
 | No tested settings for a game? | **Apply a safe estimate** where the file can be edited safely, labelled "Estimate", with undo. Otherwise show what to change in the game's menu. |
 | How is "the game started" decided? | **Fully automatic.** No question to the user. |
 | How is it used? | **One press the night before a trip**, about 100 games, every store, nobody watching. |
-| Xbox's own game profiles | **Leave settings and power alone** for a game Xbox already manages. Starting and closing it must still work. |
+| Xbox's own game profiles | **Leave its settings alone** for a game Xbox already manages. Starting and closing it must still work. |
 | Which games get settings first? | **Games from the other stores** (Steam, Epic, EA, Ubisoft, Battle.net, GOG). |
 | Test device | ROG Xbox Ally / Ally X (which of the two is still to be confirmed). |
 
@@ -133,7 +133,7 @@ published figure was found. **Only an offline rehearsal proves a game works.**
 | [ROG Ally Life](https://rogallylife.com/) | API returns 403; robots.txt blocks AI crawlers and signals `ai-input=no`. | **Link only.** "Open guide" in the browser. No scraping, no workaround, and Sonnet must not read it to write presets. Ask the owner for permission if you want the data. |
 | Lossless Scaling | No anti-cheat vendor has cleared it; its [store page](https://store.steampowered.com/app/993090/Lossless_Scaling) says safety "cannot be guaranteed". | Advice only, and only for games without anti-cheat. |
 | [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet) | MIT, 1,167 games, has Steam and Epic IDs. Linux-focused, so incomplete. | Bundle a snapshot with its licence; combine with a local scan. |
-| [Xbox default game profiles](https://news.xbox.com/en-us/2025/11/25/rog-xbox-ally-updates-improvements-november-2025/) | On ROG Xbox Ally, sets TDP and FPS cap per game on battery (40 games at launch). | Don't compete: when it is active for a game, leave power alone. |
+| [Xbox default game profiles](https://news.xbox.com/en-us/2025/11/25/rog-xbox-ally-updates-improvements-november-2025/) | On ROG Xbox Ally, sets TDP and FPS cap per game on battery (40 games at launch). | Don't compete: when it is active for a game, leave its settings alone. |
 
 ### Similar apps, and where this one fits
 
@@ -141,24 +141,15 @@ published figure was found. **Only an offline rehearsal proves a game works.**
 |---|---|---|
 | [Xbox Default Game Profiles](https://developer.microsoft.com/en-us/games/articles/2025/11/introducing-game-profiles-for-asus-rog-xbox-ally-gaming-handhelds/) | Sets watts and an FPS cap per game on ROG Xbox Ally, on battery, while the game is in focus. 40 games at launch, [two dozen more in May 2026](https://developer.microsoft.com/en-us/games/articles/2026/05/improving-default-game-profile-support/). No third-party API is mentioned. | The user does nothing. Copy that feel; stay out of its way when it is active. |
 | [Handheld Companion](https://github.com/Valkirie/HandheldCompanion) | Controller mapping, automatic TDP, per-game profiles, wide device support. Installs a kernel filter driver. Non-commercial licence. | Detects the active game and applies its profile. Don't copy code or need a driver. |
-| [G-Helper](https://github.com/seerge/g-helper) | Switches ASUS modes through the same ASUS interface Armoury Crate uses. GPL-3.0. Names Ally and Ally X, not the Xbox models. | Shows it can be done without a new driver. Don't copy code into this MIT repo. |
 | Playnite, Winhanced | Controller-first launchers over many stores. | Large text, one obvious action. |
 | NVIDIA App | One-click graphics settings with a quality slider. | The model for "one button", but not for AMD handhelds. |
 
 None of the pages read describes proving games start offline before a trip.
-**That is what is unique here**, joined with settings and power mode in one place.
+**That is what is unique here**, joined with per-game settings in one place.
 This was a short search, not proof that no such app exists.
 
 [Microsoft's guidance to developers](https://learn.microsoft.com/en-us/gaming/gdk/docs/gdk-dev/pc-dev/handheld/handheld-performance)
 targets 1080p30 on ROG Xbox Ally X and 720p30 on ROG Xbox Ally (archived page).
-
-### Power modes
-
-ASUS lists sustained power on the Z1 Extreme Ally as
-[Silent 10 W, Performance 15 W, Turbo 25 W](https://rog.asus.com/in/articles/guides/how-to-extend-the-battery-life-of-your-rog-ally).
-Windows Central gives [13 W and 17 W](https://www.windowscentral.com/gaming/xbox/how-to-change-xbox-ally-tdp-settings)
-for Silent and Performance on the Xbox Ally, and warns that some anti-cheat may
-flag power changes made *during* online play. So: switch before launch only.
 
 Coverage is honest but partial. Of 44 Steam games in the sample library, 12 had
 Deck Verified reports, 9 had graphics settings, and 9 lookups returned no usable
@@ -263,34 +254,26 @@ grouped by cause ("Sign in to EA: 6 games") with a button to retry just those.
 Battle.net games mostly need the internet to play. Check that they start, but show
 `Needs internet`, never `Ready`, unless the offline rehearsal passes.
 
-### One button: Low power, Balanced, High performance
+### Three presets: Battery, Balanced, Performance
 
-The user picks a mode once for the handheld and can override it per game.
+The user picks one preset for the whole library and can override it per game.
 **Optimise** applies it to every game that can be edited safely and lists the rest.
-**Play** sets the power mode, checks the settings match, and starts the game.
 
-| Mode | Power mode (ASUS) | Target | Picture |
-|---|---|---|---|
-| Low power | Silent | 30 fps cap | Upscaler at Balanced or Performance; heavy effects low |
-| Balanced | Performance | 40 fps cap where the screen supports it, else 30 | Upscaler at Quality; mostly medium, textures high |
-| High performance | Turbo | 60 fps cap | Upscaler at Quality; medium to high |
+| Preset | Frame rate cap | Picture |
+|---|---|---|
+| Battery | 30 | Upscaler at Balanced or Performance; heavy effects low |
+| Balanced | 40 where the screen supports it, else 30 | Upscaler at Quality; mostly medium, textures high |
+| Performance | 60 | Upscaler at Quality; medium to high |
 
 These are our starting values, not measurements. On `low` chips the starting
 output is 720p. The frame cap matters most: without it, lower settings can turn
-into more frames instead of longer battery.
+into more frames instead of longer battery. If a game has no cap in its own
+settings, say so instead of claiming a battery gain.
 
-**Power switching** (`power.py`)
-- Maker modes only, from a fixed list per device. Unknown device → advice only.
-- Save the old mode to disk before switching. Restore it when the game exits, and
-  at next start if the app was closed or crashed.
-- Never switch while a game is running.
-- If Xbox already manages the game with a Default Game Profile, leave its settings
-  and power alone. If that cannot be detected, leave Xbox-app games alone on ROG
-  Xbox Ally devices and say why.
-- Only games started from the hub get this. Say so in the app.
-
-**Battery time.** Show hours only from the user's own play sessions on battery
-("about 2 h 10 min, measured on this device"). Never estimate it from watts.
+The app never changes the handheld's watts, fan or power mode, and does not switch
+presets when the user changes the power mode. If Xbox already manages a game with a
+Default Game Profile, leave its settings alone. If that cannot be detected, leave
+Xbox-app games alone on ROG Xbox Ally devices and say why.
 
 ### Settings engine
 
@@ -375,7 +358,7 @@ Steam Community adapters (one duplicates Deck Verified, the other returns no
 settings); the old GUI inside `gui_app.py`; the `G6_*` and `P1_3_*` reports.
 Git history keeps them all.
 
-**Not doing:** custom watts, fan or VRAM changes; kernel drivers; a cloud service; accounts; AI-made
+**Not doing:** power mode, watts, fan or VRAM changes; kernel drivers; a cloud service; accounts; AI-made
 settings; measured FPS.
 
 ---
@@ -432,7 +415,7 @@ settings; measured FPS.
 **Gate:** tests cover no internet, captive portal, connection lost mid-launch, Xbox launch before permission, Windows build change, expiry before return date, and rehearsal refused while online.
 
 ### Phase 4. Settings engine
-- Replace KB, schemas and recommender with per-game JSON, the three modes and the three-step choice. Keep `configio.py` and `transaction.py`.
+- Replace KB, schemas and recommender with per-game JSON, the three presets and the three-step choice. Keep `configio.py` and `transaction.py`.
 - Fix the Deck Verified parser using a saved real response as the fixture (B3). Fix B4, B5, B8. Remove the uncited profiles (B6).
 - Add `travelready catalog check`: validates every game file.
 - Ship **10 games**, from stores other than Xbox. Choose from the user's library: no anti-cheat, real reports, a
@@ -442,27 +425,15 @@ settings; measured FPS.
 
 **Gate:** on this PC, one real game goes preview → apply → the game's menu shows the new values → undo → file is byte-identical. A game without a file shows advice only.
 
-### Phase 5. Power modes
-- **Try it first on the user's handheld:** read the current mode, switch it, read it
-  back, restore it. Find out whether this needs administrator rights, whether
-  Armoury Crate undoes it, and whether an active Default Game Profile can be
-  detected. Write the answers in `docs/HARDWARE_VALIDATION.md`.
-- If it can't be done reliably without a driver or elevation, stop, tell the user,
-  and ship advice only.
-- Otherwise build `power.py` as above. Update `docs/SAFETY.md`, which now says the
-  app never changes power. `safety.py` keeps refusing power settings from online sources.
-
-**Gate:** on the device, each mode switches and is restored after a normal exit, a game crash and closing the app mid-game. Tests prove an unknown device and a running game are both refused.
-
-### Phase 6. Interface
+### Phase 5. Interface
 - Build the three screens on the existing `ui/` theme, D-pad navigation included. Delete the old GUI; aim for `gui_app.py` under 800 lines.
-- Add the mode picker, **Optimise** and **Play**.
+- Add the preset picker and **Optimise**.
 - Before coding, show the user a mock-up of Trip and Game detail and get a yes.
 - Fixes D1–D3, D5.
 
 **Gate:** screenshots of each screen at 1280×720 and 1920×1080 at 150%; a test completes prepare, apply and undo using controller events only.
 
-### Phase 7. Release
+### Phase 6. Release
 - Remove everything listed under "Remove" that is left (D4). Rewrite the README around the two promises, with limits stated.
 - Test on the user's ROG Xbox Ally: hardware tests, one Xbox, one EA and one Ubisoft game through prepare **and** rehearsal, one settings apply and undo.
 - Build the `.exe` in CI, publish a SHA-256, and explain the unsigned-app SmartScreen warning. Release as a beta.
