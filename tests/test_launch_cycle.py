@@ -87,7 +87,8 @@ def starting(table, sim, rows, after=2.0):
 
 
 def proc(pid, name, folder=None, **extra):
-    path = rf"{folder or r'C:\Games\Lib' + chr(92) + name[:-4]}\{name}"
+    folder = folder or "C:\\Games\\Lib\\" + name[:-4]
+    path = f"{folder}\\{name}"
     extra.setdefault("exe_path", path)
     return ProcInfo(pid=pid, name=name, **extra)
 

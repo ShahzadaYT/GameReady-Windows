@@ -641,7 +641,7 @@ def game_config_executables(folder: str) -> List[str]:
     ``GameLaunchHelper.exe``, Microsoft's starter, instead.
     """
     try:
-        root = ElementTree.parse(Path(folder) / "MicrosoftGame.config").getroot()
+        root = ElementTree.parse(Path(folder) / "MicrosoftGame.Config").getroot()
     except (OSError, ElementTree.ParseError):
         return []
     names = [leaf(node.get("Name", "")) for node in root.iter("Executable")]
