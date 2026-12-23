@@ -178,7 +178,7 @@ class RowList(tk.Canvas):
         self.scroll(0)
 
     def _fit(self, text: str, font: tkfont.Font, width: int) -> str:
-        if font.measure(text) <= width:
+        if len(text) <= 1 or font.measure(text) <= width:   # an arrow is never an ellipsis
             return text
         while text and font.measure(text + "…") > width:
             text = text[:-1]

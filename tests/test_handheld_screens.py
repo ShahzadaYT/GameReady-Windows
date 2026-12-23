@@ -357,3 +357,32 @@ def _walk(widget):
     for child in widget.winfo_children():
         yield child
         yield from _walk(child)
+
+
+@pytest.mark.parametrize("game_id", ["g0", "g1"])
+def test_game_page_keeps_setting_rows_on_a_short_screen(game_id):
+    """1280x720 real pixels at 150% left the table with a header and no rows."""
+    root, app, backend = _open(144 / 72)
+    real = backend.game_page
+    backend.game_page = lambda i: replace(real(i), settings=replace(
+        real(i).settings, advice="Set this in the game's own menu. " * 6))
+    try:
+        root.geometry("1280x720+0+0")
+        app.show("game", game_id)
+        root.update()
+        app.show("game", game_id)          # laid out again now the size is real
+        root.update()
+        table = app.item("table") if any(i.key == "table" for i in app._items) else None
+        table = table or next(w for w in _walk(app.body) if getattr(w, "key", "") == "table")
+        assert table.winfo_height() >= 3 * table.row_h
+        steer(app, "notes")
+        app.press("A")
+        assert app.focused.key == "dialog:OK"
+    finally:
+        root.destroy()
+
+
+def _walk(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _walk(child)

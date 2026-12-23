@@ -324,8 +324,8 @@ class HandheldApp(tk.Frame):
         head.pack(fill="x", pady=(0, px(self, 8)))
         label(head, game.name, font=TITLE).pack(side="left")
         label(head, game.store, fg=THEME.text_secondary).pack(side="left", padx=px(self, 12))
-        self._button(head, "More", lambda: self.menu(game.name, "game", game.id),
-                     "more").pack(side="right")
+        more = self._button(head, "More", lambda: self.menu(game.name, "game", game.id), "more")
+        more.pack(side="right")
 
         cards = tk.Frame(self.body, bg=THEME.bg_root)
         cards.pack(fill="both", expand=True)
@@ -358,34 +358,47 @@ class HandheldApp(tk.Frame):
             self._button(actions, "Undo", lambda: self._run(self.backend.undo, game.id),
                          "undo").pack(side="left", fill="x", expand=not apply,
                                       padx=(px(self, 6), 0))
-        for text in (settings.advice, settings.source):
-            if text:
-                wrapped(card, text, fg=THEME.text_secondary).pack(
-                    side="bottom", fill="x", pady=px(self, 2))
+        notes = [text for text in (settings.advice, settings.source) if text]
+        shown = [wrapped(card, text, fg=THEME.text_secondary) for text in notes]
+        for note in shown:
+            note.pack(side="bottom", fill="x", pady=px(self, 2))
         if blocked:
             wrapped(card, settings.blocked_reason, fg=THEME.warning, font=BOLD).pack(
                 fill="x", pady=(px(self, 8), 0))
-        self._settings_table(card, settings, blocked)
+        table = self._settings_table(card, settings, blocked)
+        if notes and table.winfo_height() < 3 * table.row_h:     # short screen: rows come first
+            for note in shown:
+                note.pack_forget()
+            self._button(head, "Notes", lambda: self.dialog("Notes", "\n\n".join(notes)),
+                         "notes").pack(side="right", padx=px(self, 6))
+            self.update_idletasks()
+            if table.overflows and table not in self._items:
+                table.configure(takefocus=1)
+                self._items.append(table)
         return rehearse
 
     def _settings_table(self, card, settings, blocked: bool) -> None:
-        columns = (0.0, 0.34, 0.50, 0.56, 0.74)
         muted = THEME.text_secondary
-        header = RowList(card, [tuple((t, muted, None)
-                                      for t in ("Setting", "Current", "", "New", ""))],
+        known = any(r.current is not None for r in settings.rows)
+        # Nothing read from the game: no column of dashes, more room for the rest.
+        keep = (0, 1, 2, 3, 4) if known else (0, 3, 4)
+        columns = (0.0, 0.34, 0.50, 0.56, 0.74) if known else (0.0, 0.42, 0.68)
+        titles = ("Setting", "Current", "", "New", "")
+        header = RowList(card, [tuple((titles[i], muted, None) for i in keep)],
                          columns=columns, key="table-head", height=28)
         header.configure(takefocus=0, height=header.row_h + 2 * RING)
         header.pack(fill="x", pady=(px(self, 8), 0))
         rows = []
         for r in settings.rows:
             menu = blocked or not r.applicable
-            rows.append((
+            cells = (
                 (r.name, THEME.text_primary, None),
                 (r.current if r.current is not None else "\u2014", muted, None),
                 ("\u2192" if r.changed else "", muted, None),
                 (r.new, THEME.text_primary, None),
                 ("In game menu" if menu else "", THEME.warning, None),
-            ))
+            )
+            rows.append(tuple(cells[i] for i in keep))
         table = RowList(card, rows, columns=columns, key="table", height=28,
                         index=self._indexes.get("table", 0),
                         empty="Looking up settings\u2026" if settings.loading
@@ -396,6 +409,7 @@ class HandheldApp(tk.Frame):
             self._items.append(table)     # reachable only when there is something to scroll
         else:
             table.configure(takefocus=0)
+        return table
 
     def _build_settings(self):
         data = self.backend.app_settings()
