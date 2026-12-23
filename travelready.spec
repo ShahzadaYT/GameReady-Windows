@@ -1,10 +1,11 @@
 # PyInstaller spec for the Windows build.
 #
 #   pip install pyinstaller
-#   pyinstaller travelready.spec
+#   pyinstaller --noconfirm travelready.spec
 #
-# Produces dist/TravelReady.exe — a single windowed executable with no runtime
-# dependencies beyond what Windows already provides.
+# Produces dist/TravelReady/: TravelReady.exe plus an _internal folder, with no
+# runtime dependencies beyond what Windows already provides. It is deliberately
+# not a single self-extracting file, which antivirus tools flag more often.
 
 block_cipher = None
 
@@ -12,7 +13,12 @@ a = Analysis(
     ["run.py"],
     pathex=["src"],
     binaries=[],
-    datas=[("src/travelready/optimiser/data/profiles", "travelready/optimiser/data/profiles")],
+    datas=[
+        ("src/travelready/data/anticheat", "travelready/data/anticheat"),
+        ("src/travelready/optimiser/data/games", "travelready/optimiser/data/games"),
+        ("src/travelready/optimiser/data/profiles", "travelready/optimiser/data/profiles"),
+        ("src/travelready/optimiser/data/kb", "travelready/optimiser/data/kb"),
+    ],
     hiddenimports=["tkinter", "tkinter.ttk", "tkinter.filedialog", "tkinter.messagebox"],
     hookspath=[],
     runtime_hooks=[],
@@ -25,9 +31,8 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
+    [],
+    exclude_binaries=True,
     name="TravelReady",
     debug=False,
     bootloader_ignore_signals=False,
@@ -38,4 +43,13 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="TravelReady",
 )

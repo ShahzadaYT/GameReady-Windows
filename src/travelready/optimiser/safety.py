@@ -35,7 +35,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, List, Optional, Sequence, Tuple, Union
 
 from ..textnorm import as_path, path_components
 from .model import (
@@ -63,12 +63,26 @@ FORBIDDEN_SUFFIXES = frozenset({
     ".db", ".sqlite", ".lnk", ".reg", ".inf", ".msix", ".appx", ".zip", ".7z",
 })
 
-#: Distinctive, unambiguous markers. A substring match anywhere in the path is
-#: enough, because none of these occurs innocently.
-PROTECTED_SUBSTRINGS = (
+#: Distinctive markers, matched as substrings anywhere in a path, so an
+#: occasional innocent hit is possible ("nprotect" is inside
+#: "InformationProtection"); for editing a file that fails safe. The anti-cheat
+#: ones are also what :mod:`travelready.anticheat` looks for in a game folder.
+#: File names come from SteamDatabase/FileDetectionRuleSets and vendor or
+#: support pages; a wrong one only makes a game advice-only.
+ANTICHEAT_SUBSTRINGS = (
     "easyanticheat", "easy anti-cheat", "easy-anti-cheat", "battleye", "battleeye",
     "riot vanguard", "ricochet", "punkbuster", "xigncode", "gameguard",
     "nprotect", "mhyprot", "anticheat", "anti-cheat", "anti_cheat",
+    "beclient", "beservice", "start_protected_game", "eac_server", "xhunter1",
+    "aceantibot", "hoyokprotect", "neacsafe",
+    "randgrid", "npggnt", "blackcall", "blackcat64", "blackcipher",
+    "tp3helper", "tensafe", "pnkbstr", "anybrainsdk", "fredaikis",
+)
+
+#: Anti-cheat files too ordinary in form to match as a substring.
+ANTICHEAT_FILES = frozenset({"nep2.dll", "cerebro.dll", "pbsvc.exe", "pbsv.dll"})
+
+PROTECTED_SUBSTRINGS = ANTICHEAT_SUBSTRINGS + (
     "anti-tamper", "antitamper", "denuvo", "securom", "starforce", "safedisc",
     "vmprotect", "themida", "steam_api", "steamworks",
     "secure boot", "secureboot", "memory integrity", "code integrity",
@@ -77,9 +91,13 @@ PROTECTED_SUBSTRINGS = (
 #: Short or ambiguous markers, matched only as whole words so that ordinary
 #: titles are not caught. Without this, "eac" would block a game whose folder
 #: is "Peaceful Nights" and "drm" would block "Drmanhattan".
-PROTECTED_WORDS = (
-    "eac", "vgk", "vgc", "vanguard", "drm", "faceit", "esea", "sgguard",
-    "hshield", "licence", "license", "licensing", "activation", "entitlement",
+ANTICHEAT_WORDS = (
+    "eac", "vgk", "vgc", "vanguard", "faceit", "esea", "sgguard", "hshield",
+    "equ8", "xem", "xtrap",
+)
+
+PROTECTED_WORDS = ANTICHEAT_WORDS + (
+    "drm", "licence", "license", "licensing", "activation", "entitlement",
     "ownership", "token", "authtoken", "credentials", "signature", "codesign",
 )
 
@@ -142,6 +160,8 @@ def protected_marker_in(low_path: str) -> str:
         if marker in low_path:
             return marker
     words = set(re.split(r"[^a-z0-9]+", low_path))
+    if low_path.rsplit("\\", 1)[-1] in ANTICHEAT_FILES:
+        return low_path.rsplit("\\", 1)[-1]
     for marker in PROTECTED_WORDS:
         if marker in words:
             return marker
@@ -300,27 +320,28 @@ def classify_setting(key: str, value: str = "") -> Verdict:
     return Verdict(SAFE, "Known user-level game setting with a plain value.")
 
 
-def classify_device(profile_device: str, target_device: str) -> Verdict:
-    """A recommendation only applies to the device it was written for."""
-    from .model import KNOWN_DEVICES
+def classify_device(profile_device: Union[str, Sequence[str]],
+                    target_device: str) -> Verdict:
+    """A recommendation only applies to hardware its evidence covers.
 
-    d = str(profile_device or "").strip().lower()
-    if not d:
-        return Verdict(RESEARCH_REQUIRED, "Profile does not say which device it is for.")
-    if d == target_device:
-        return Verdict(SAFE, f"Profile targets {target_device}.")
-    if d in KNOWN_DEVICES:
-        return Verdict(MANUAL,
-                       f"Profile targets {d}, not {target_device}. Similar hardware "
-                       f"is not the same hardware, so this is not applied automatically.")
-    return Verdict(RESEARCH_REQUIRED, f"Profile targets an unrecognised device ('{profile_device}').")
+    ``profile_device`` is the device class, or classes, the profile was
+    evidenced on; ``target_device`` the class GameReady is running on. Only an
+    exact match is SAFE. A same-APU sibling is CAUTION (shown, never applied),
+    anything further away MANUAL, and a profile naming no recognised device
+    RESEARCH_REQUIRED. See :mod:`travelready.optimiser.evidence`.
+    """
+    from .evidence import match_device
+
+    found = match_device(profile_device, target_device)
+    return Verdict(found.safety, found.reason)
 
 
 # --------------------------------------------------------------------------
 # combined
 # --------------------------------------------------------------------------
 
-def classify_target(key: str, value: str, file_path: str, profile_device: str,
+def classify_target(key: str, value: str, file_path: str,
+                    profile_device: Union[str, Sequence[str]],
                     target_device: str, *, must_exist: bool = False,
                     check_content: bool = False) -> Verdict:
     """Classify a proposed change across every dimension, failing closed.
@@ -342,7 +363,8 @@ def classify_target(key: str, value: str, file_path: str, profile_device: str,
     return Verdict(combined, limiting.reason)
 
 
-def assert_writable(file_path: str, key: str, value: str, profile_device: str,
+def assert_writable(file_path: str, key: str, value: str,
+                    profile_device: Union[str, Sequence[str]],
                     target_device: str) -> None:
     """Raise unless this exact target may be written right now.
 

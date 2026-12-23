@@ -147,11 +147,10 @@ class AppState:
     """
 
     def __init__(self, *, environment: Optional[Environment] = None,
-                 resolver=None, stale_days: int = readiness.DEFAULT_STALE_DAYS) -> None:
+                 resolver=None) -> None:
         self.bus = EventBus()
         self.environment = environment
         self.resolver = resolver
-        self.stale_days = stale_days
 
         self._entries: List[GameEntry] = []
         self._identities: Optional[List[GameIdentity]] = None
@@ -214,8 +213,11 @@ class AppState:
         Cached launcher presence is dropped first: a launcher installed just
         before the scan must not stay "not installed" in the verdicts the scan
         recomputes. Each launcher is detected once more, not once per game.
+        Cached folder listings behind game identification are dropped for the
+        same reason: a game installed since the last scan must be recognised.
         """
         launchers.forget_presence()
+        classification.clear_evidence_cache()
         self.set_entries(entries, event=SCAN_COMPLETED, payload=result)
 
     # -- derived ----------------------------------------------------------

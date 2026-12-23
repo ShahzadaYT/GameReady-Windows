@@ -136,6 +136,26 @@ class GameEntry:
     package_family_name: str = ""
     alt_processes: List[str] = field(default_factory=list)
     verification: str = VERIFY_AUTO
+    # --- G1 game version & package identity -------------------------------
+    game_version: str = ""
+    version_source: str = ""
+    package_full_name: str = ""
+    #: The user's own decision: ``"game"``, ``"not_game"``, or ``""`` to let
+    #: classification decide. Never refreshed by a scan.
+    category_override: str = ""
+    #: How the last launch check closed it: "asked", "forced" or "".
+    last_close: str = ""
+    # --- offline proof (offline.py) ---------------------------------------
+    #: Last start with the internet confirmed up, before and after.
+    online_launch_at: str = ""
+    #: Last rehearsal with the internet off: passed, or failed.
+    offline_verified_at: str = ""
+    offline_failed_at: str = ""
+    #: Windows build of the last online pass, and of the last offline one.
+    windows_build: str = ""
+    offline_verified_build: str = ""
+    #: Xbox only: "owned" gives the one-year window; anything else 30 days.
+    ownership: str = ""
 
     def __post_init__(self) -> None:
         self.launcher = normalize_launcher(self.launcher or self.source)
@@ -178,11 +198,12 @@ class GameEntry:
             if not c:
                 continue
             leaf = os.path.basename(c.replace("\\", "/"))
-            if leaf and leaf.lower() not in {n.lower() for n in names}:
+            # Microsoft's starter is not the game (discovery.repair_xbox_entry).
+            if leaf and leaf.lower() not in {"gamelaunchhelper.exe", *(n.lower() for n in names)}:
                 names.append(leaf)
         if not names and self.exe_path and not is_pseudo_path(self.exe_path):
             leaf = os.path.basename(self.exe_path.replace("\\", "/"))
-            if leaf.lower().endswith(".exe"):
+            if leaf.lower().endswith(".exe") and leaf.lower() != "gamelaunchhelper.exe":
                 names.append(leaf)
         return names
 
@@ -248,16 +269,20 @@ def load_library(path: Path) -> Tuple[List[GameEntry], str]:
     path = Path(path)
     if not path.exists():
         return [], "No library file yet."
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
+
+    def corrupt(why: object) -> Tuple[List[GameEntry], str]:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         backup = path.with_name(path.name + ".corrupt-" + stamp)
         try:
             shutil.copy2(path, backup)
-            return [], f"Library corrupt ({exc}); backed up to {backup.name}."
+            return [], f"Library corrupt ({why}); backed up to {backup.name}."
         except OSError:
-            return [], f"Library corrupt ({exc}); could not back up."
+            return [], f"Library corrupt ({why}); could not back up."
+
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:        # bad JSON, or not text at all
+        return corrupt(exc)
 
     if isinstance(raw, list):           # very old: a bare list of games
         version, games = "1", raw
@@ -265,7 +290,7 @@ def load_library(path: Path) -> Tuple[List[GameEntry], str]:
         version = str(raw.get("version") or "1")
         games = raw.get("games") or raw.get("entries") or []
     else:
-        return [], "Library corrupt (unrecognised structure)."
+        return corrupt("unrecognised structure")
 
     entries: List[GameEntry] = []
     for item in games:
@@ -275,6 +300,10 @@ def load_library(path: Path) -> Tuple[List[GameEntry], str]:
         if not item.get("launcher"):
             entry.launcher = normalize_launcher(item.get("source"))
         entries.append(entry)
+
+    from .discovery import repair_xbox_entry
+    for entry in entries:
+        repair_xbox_entry(entry)
 
     if version != LIBRARY_VERSION:
         return entries, f"Loaded {len(entries)} games (migrated v{version} -> v{LIBRARY_VERSION})."
@@ -365,8 +394,17 @@ def _absorb(keep: GameEntry, other: GameEntry) -> None:
         if alt.lower() not in known:
             known.add(alt.lower())
             keep.alt_processes.append(alt)
+    if not keep.category_override and other.category_override:
+        keep.category_override = other.category_override
     if not keep.last_result and other.last_result:
         keep.last_result, keep.last_ready = other.last_result, other.last_ready
+    if not keep.offline_verified_at:      # a proof keeps its own build
+        keep.offline_verified_at = other.offline_verified_at
+        keep.offline_verified_build = other.offline_verified_build
+    for fieldname in ("online_launch_at", "offline_failed_at",
+                      "windows_build", "ownership"):
+        if not getattr(keep, fieldname) and getattr(other, fieldname):
+            setattr(keep, fieldname, getattr(other, fieldname))
     if keep.mode == "manual" and keep.process_names():
         keep.mode, keep.verification = "standard", VERIFY_AUTO
 

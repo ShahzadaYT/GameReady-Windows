@@ -275,3 +275,32 @@ def test_redaction_keeps_program_files_paths_readable():
 
     path = r"C:\Program Files\EA Games\Battlefield 3\bf3.exe"
     assert redact_paths(path) == path
+
+
+def test_redaction_scrubs_nested_temp_and_unc_paths():
+    from travelready.textnorm import redact_paths
+    import os
+
+    user = os.environ.get("USERNAME", "TestUser")
+    nested = rf"Library: C:\Users\{user}\AppData\Local\Temp\pytest-of-{user}\run\games.json"
+    redacted = redact_paths(nested)
+    assert user not in redacted
+    assert "%USERNAME%" in redacted
+    assert "pytest-of-%USERNAME%" in redacted
+
+    unc = rf"\\storage-server\Users\{user}\Saved Games\game.sav"
+    redacted_unc = redact_paths(unc)
+    assert user not in redacted_unc
+    assert "%USERNAME%" in redacted_unc
+
+
+def test_redaction_scrubs_exception_messages_without_corrupting_settings_names():
+    from travelready.textnorm import redact_paths
+    import os
+
+    user = os.environ.get("USERNAME", "TestUser")
+    msg = f"FileNotFoundError: [Errno 2] No such file: 'C:\\Users\\{user}\\AppData\\Local\\TravelReady\\GameUserSettings.ini'"
+    redacted = redact_paths(msg)
+    assert user not in redacted
+    assert "GameUserSettings.ini" in redacted
+    assert "%USERNAME%" in redacted

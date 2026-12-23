@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence
 
+from . import offline
 from .environment import (
     LAUNCHER_REQUIRED, LIVE_GAME_REQUIRED, PURE_LOGIC, WINDOWS_REQUIRED,
 )
@@ -156,12 +157,16 @@ class LauncherAdapter:
         cached = self._presence
         if not refresh and cached is not None and now - cached[1] < PRESENCE_TTL:
             return cached[0]
+        self._forget_detection()
         present = self._detect_installed()
         self._presence = (present, now)
         return present
 
     def _detect_installed(self) -> Optional[bool]:
         return None
+
+    def _forget_detection(self) -> None:
+        """Drop whatever ``_detect_installed`` itself remembers."""
 
     def is_authenticated(self, entry: GameEntry) -> Optional[bool]:
         """``None`` means *cannot determine*, which is not the same as ``False``.
@@ -179,13 +184,16 @@ class LauncherAdapter:
         means signing in and letting it cache entitlements, which is the user's
         account activity, not ours to automate.
         """
-        return None
+        rule = offline.RULES.get(self.launcher)
+        return rule.steps if rule else None
 
     def verification_signal(self, entry: GameEntry) -> CapabilityLevel:
         """Can *this specific game* be verified, given what is known about it?"""
         from .launch_tester import build_detection_plan
 
         plan = build_detection_plan(entry)
+        if plan.package_family:
+            return _full("known app package")
         if plan.process_names:
             return _full("known process name")
         if plan.install_dir:
@@ -223,10 +231,6 @@ class SteamAdapter(LauncherAdapter):
 
         return bool(_steam_install_path())
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Start Steam online at least once so it caches your licences, "
-                "then Steam > Go Offline before you travel.")
-
 
 class XboxAdapter(LauncherAdapter):
     launcher = "xbox"
@@ -234,6 +238,23 @@ class XboxAdapter(LauncherAdapter):
     launcher_processes = ("xboxpcapp.exe", "gamingservices.exe")
     infrastructure_processes = ("xboxpcapp.exe", "gamingservices.exe",
                                 "gamelaunchhelper.exe", "gamebar.exe")
+
+    _installed_cache: Optional[tuple] = None
+    _installed_cache_ttl: float = 15.0
+
+    def _forget_detection(self) -> None:
+        XboxAdapter._installed_cache = None
+
+    @classmethod
+    def invalidate_installed_cache(cls) -> None:
+        """Forget the detection answer and the discovery cache behind it."""
+        cls._installed_cache = None
+        ADAPTERS["xbox"]._presence = None
+        try:
+            from .discovery import clear_start_apps_cache
+            clear_start_apps_cache()
+        except (ImportError, AttributeError):
+            pass
 
     def capabilities(self) -> LauncherCapabilities:
         return LauncherCapabilities(
@@ -251,18 +272,17 @@ class XboxAdapter(LauncherAdapter):
     def _detect_installed(self) -> Optional[bool]:
         from .discovery import start_apps_probe
 
+        cached = XboxAdapter._installed_cache
+        if cached is not None and _clock() - cached[0] < self._installed_cache_ttl:
+            return cached[1]
         apps = start_apps_probe()
         # A probe that timed out or failed is "cannot determine", not "not
-        # installed". The None is cached like any answer: a failure can cost
-        # the full 60 s timeout, and repeating it per game is the slowness
-        # the cache exists to prevent. A scan or refresh=True asks again.
+        # installed". Nothing is remembered here; launcher_installed keeps the
+        # None for PRESENCE_TTL, since repeating it per game can cost 60 s each.
         if apps is None:
             return None
+        XboxAdapter._installed_cache = (_clock(), bool(apps))
         return bool(apps)
-
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Launch the game once while online so Xbox refreshes its licence. "
-                "Game Pass titles stop working offline once the licence lapses.")
 
 
 class EAAdapter(LauncherAdapter):
@@ -290,10 +310,6 @@ class EAAdapter(LauncherAdapter):
 
         return bool(ea_install_dirs())
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Open EA App and sign in while online. EA App must have cached "
-                "your entitlement before it will start a game offline.")
-
 
 class EpicAdapter(LauncherAdapter):
     launcher = "epic"
@@ -318,10 +334,6 @@ class EpicAdapter(LauncherAdapter):
 
         return Path(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests").is_dir()
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Sign in to the Epic launcher while online. Epic needs a recent "
-                "sign-in before it will start games offline.")
-
 
 class UbisoftAdapter(LauncherAdapter):
     launcher = "ubisoft"
@@ -341,9 +353,28 @@ class UbisoftAdapter(LauncherAdapter):
             get_installation=_partial("from the uninstall registry keys"),
         )
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Open Ubisoft Connect online, then switch it to offline mode "
-                "before you travel.")
+    def _detect_installed(self) -> Optional[bool]:
+        from pathlib import Path
+        import os
+        p86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        if (Path(p86) / "Ubisoft" / "Ubisoft Game Launcher" / "UbisoftConnect.exe").is_file() or \
+           (Path(p86) / "Ubisoft" / "Ubisoft Game Launcher" / "upc.exe").is_file():
+            return True
+        try:
+            import winreg
+            for root, sub in [
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Ubisoft\Launcher"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Ubisoft\Launcher"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Uplay"),
+            ]:
+                try:
+                    with winreg.OpenKey(root, sub):
+                        return True
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+        return False
 
 
 class GOGAdapter(LauncherAdapter):
@@ -377,14 +408,32 @@ class BattleNetAdapter(LauncherAdapter):
 
     def capabilities(self) -> LauncherCapabilities:
         caps = super().capabilities()
-        caps.prepare_for_offline = _none(
-            "most Battle.net titles require a live connection and cannot be "
-            "prepared for offline play")
+        caps.prepare_for_offline = _partial(
+            "needs internet unless an offline rehearsal passes")
         return caps
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Most Battle.net games require an internet connection to play at "
-                "all. Check the individual title before relying on it offline.")
+    def _detect_installed(self) -> Optional[bool]:
+        from pathlib import Path
+        import os
+        p86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        if (Path(p86) / "Battle.net" / "Battle.net.exe").is_file() or \
+           (Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Battle.net").is_dir():
+            return True
+        try:
+            import winreg
+            for root, sub in [
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Blizzard Entertainment\Battle.net"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Blizzard Entertainment\Battle.net"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Battle.net"),
+            ]:
+                try:
+                    with winreg.OpenKey(root, sub):
+                        return True
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+        return False
 
 
 ADAPTERS: Dict[str, LauncherAdapter] = {

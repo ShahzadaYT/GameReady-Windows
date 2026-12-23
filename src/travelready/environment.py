@@ -75,6 +75,9 @@ class Environment:
     windows_version: str = ""
     device_model: str = ""
     notes: List[str] = field(default_factory=list)
+    #: The full detection record (a :class:`travelready.device.DeviceSpec`),
+    #: when one was probed. ``rog_ally`` above is derived from it.
+    device: Optional[object] = None
 
     # -- requirement satisfaction -----------------------------------------
 
@@ -177,14 +180,128 @@ def _probe_registry() -> Capability:
     return Capability("registry", True, "winreg available")
 
 
-def probe_network(host: str = "rogallylife.com", *, opener=None,
-                  timeout: int = 8) -> Capability:
+SOURCE_HOST = "rogallylife.com"
+
+
+#: Windows' own connectivity test. A captive portal answers with something else.
+CONNECT_TEST_URL = "http://www.msftconnecttest.com/connecttest.txt"
+CONNECT_TEST_BODY = b"Microsoft Connect Test"
+
+
+def internet_ok(timeout: float = 8) -> bool:
+    """True only when the real internet answered, not a sign-in page."""
+    from urllib.request import urlopen
+
+    try:
+        with urlopen(CONNECT_TEST_URL, timeout=timeout) as reply:
+            return reply.read(64).strip() == CONNECT_TEST_BODY
+    except Exception:                        # any failure means "no internet"
+        return False
+
+
+def network_answers(timeout: float = 5) -> bool:
+    """True when anything answers at all, even a sign-in page.
+
+    A rehearsal needs this to be False, which is stricter than "no internet".
+    """
+    import socket
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    try:
+        with urlopen(CONNECT_TEST_URL, timeout=timeout):
+            return True
+    except HTTPError:
+        return True
+    except Exception:
+        pass
+    try:            # a second address, in case the first one alone is blocked
+        socket.create_connection(("www.microsoft.com", 443), timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def windows_build() -> str:
+    """"26100.1234": build and update revision, or "" off Windows."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+            return (f"{winreg.QueryValueEx(key, 'CurrentBuild')[0]}."
+                    f"{winreg.QueryValueEx(key, 'UBR')[0]}")
+    except (ImportError, OSError):
+        return ""
+
+
+def _probe_internet() -> Capability:
+    if internet_ok():
+        return Capability("network", True, "the internet answered")
+    return Capability("network", False, "no internet, or a sign-in page")
+
+
+def keep_awake(on: bool) -> None:
+    """Stop Windows sleeping while ``on``. Applies to the calling thread only."""
+    if not sys.platform.startswith("win"):
+        return
+    import ctypes
+
+    continuous, system, display = 0x80000000, 0x00000001, 0x00000002
+    ctypes.windll.kernel32.SetThreadExecutionState(
+        continuous | (system | display if on else 0))
+
+
+def on_charger() -> Optional[bool]:
+    """``None`` when Windows does not say."""
+    if not sys.platform.startswith("win"):
+        return None
+    import ctypes
+
+    status = (ctypes.c_ubyte * 12)()         # SYSTEM_POWER_STATUS
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+        return None
+    return {0: False, 1: True}.get(status[0])
+
+
+def restart_waiting() -> bool:
+    """True when Windows Update or servicing has a restart pending."""
+    try:
+        import winreg
+    except ImportError:
+        return False
+    base = r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+    for key in (base + r"\WindowsUpdate\Auto Update\RebootRequired",
+                base + r"\Component Based Servicing\RebootPending"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def probe_network(host: str = SOURCE_HOST, *, opener=None,
+                  timeout: int = 8, permitted: Optional[bool] = None) -> Capability:
     """Is the recommendation source reachable?
 
     Deliberately probes the host TravelReady actually needs rather than a
     generic connectivity check: a captive portal or a policy that allows
     everything except this host both matter, and only this tells us.
+
+    While ROG Ally Life sync is off (see :mod:`travelready.preferences`),
+    GameReady does not contact the site at all, so the answer is "not checked"
+    rather than a request made on the user's behalf.
     """
+    if opener is None and host == SOURCE_HOST:
+        if permitted is None:
+            from .preferences import rogallylife_sync_allowed
+
+            permitted = rogallylife_sync_allowed()
+        if not permitted:
+            return Capability("network", False,
+                              f"not checked: GameReady does not contact {host} while "
+                              f"ROG Ally Life sync is off")
     url = f"https://{host}/robots.txt"
     try:
         if opener is None:
@@ -200,35 +317,107 @@ def probe_network(host: str = "rogallylife.com", *, opener=None,
         return Capability("network", False, f"{host} unreachable: {exc}")
 
 
-def _probe_rog_ally() -> Capability:
-    """Is this a ROG Ally? Read-only WMI lookup of the system model."""
+def _query_system_model_registry() -> Optional[str]:
+    r"""Query HKLM\HARDWARE\DESCRIPTION\System\BIOS\SystemProductName via winreg."""
+    try:
+        import winreg
+        key_path = r"HARDWARE\DESCRIPTION\System\BIOS"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "SystemProductName")
+            if val and isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception:
+        pass
+    return None
+
+
+def _query_processor_name() -> Optional[str]:
+    """Query CPU description string via winreg with environment fallback."""
     if not IS_WINDOWS:
-        return Capability("rog_ally", False, "not Windows")
-    model = _run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
-                  "(Get-CimInstance Win32_ComputerSystem).Model"]).strip()
-    if not model:
+        return None
+    try:
+        import winreg
+        key_path = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+            if val and isinstance(val, str) and val.strip():
+                return val.strip()
+    except Exception:
+        pass
+    return os.environ.get("PROCESSOR_IDENTIFIER")
+
+
+def detect_device_model(env: Optional[Environment] = None) -> Tuple[str, str]:
+    """``(device class, label)`` for ``env``, as :mod:`travelready.device` judges it."""
+    from .device import DeviceSpec, classify
+
+    if env is None:
+        env = current(check_network=False)
+    if env.rog_ally.available:
+        found = classify(DeviceSpec(model=env.rog_ally.detail or "",
+                                    cpu=_query_processor_name() or ""))
+        if found.known:
+            return (found.device_class, found.name)
+    return ("unknown", "Windows PC (Generic)")
+
+
+def probe_device_context():
+    """Return the full G1 :class:`~travelready.hardware.DeviceContext` for this host."""
+    from .hardware import detect_device_context
+
+    return detect_device_context()
+
+
+def _probe_rog_ally(spec=None) -> Capability:
+    """Is this a ROG Ally, and which one? Derived from the device probe.
+
+    One probe (:mod:`travelready.device`) reads the model, CPU and GPU; this
+    only summarises it. Which class decisions use is
+    :func:`travelready.device.resolve_device`, which also honours the user's
+    choice.
+    """
+    from .device import DeviceSpec, classify
+
+    if spec is None:
+        if not IS_WINDOWS:
+            return Capability("rog_ally", False, "not Windows")
+        model = _query_system_model_registry() or _run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+             "(Get-CimInstance Win32_ComputerSystem).Model"]).strip()
+        spec = DeviceSpec(model=model, cpu=_query_processor_name() or "")
+    if not (spec.model or spec.baseboard):
         return Capability("rog_ally", False, "could not read the system model")
-    low = model.lower()
-    known = ("rc71l", "rc72la", "rc73", "rog ally")
-    if any(token in low for token in known):
-        return Capability("rog_ally", True, model)
+    found = classify(spec)
+    if found.known:
+        return Capability("rog_ally", True, f"{found.name} ({spec.model or spec.baseboard})")
+    if "RC71L" in f"{spec.model} {spec.baseboard}".upper():
+        # Certainly an Ally; only which of the two processors is unreadable.
+        return Capability("rog_ally", True, found.reason)
     return Capability("rog_ally", False,
-                      f"system model is '{model}', not a ROG Ally; device-specific "
-                      f"recommendations may not apply")
+                      f"{found.reason} Recommendations are shown for reference "
+                      f"unless you choose the device in Settings.")
 
 
-def detect(*, check_network: bool = True, network_opener=None) -> Environment:
+def detect(*, check_network: bool = True) -> Environment:
     """Probe this machine. Cheap except for the optional network check."""
     windows = _probe_windows()
+    spec = None
+    if windows:
+        from .device import current_spec
+
+        spec = current_spec()
     env = Environment(
         windows=windows,
         powershell=_probe_powershell(),
         process_table=_probe_process_table(),
         shell_execute=_probe_shell_execute(),
         registry=_probe_registry(),
-        network=(probe_network(opener=network_opener) if check_network
+        network=(_probe_internet() if check_network
                  else Capability("network", False, "not checked")),
-        rog_ally=_probe_rog_ally(),
+        rog_ally=(_probe_rog_ally(spec) if spec is not None
+                  else Capability("rog_ally", False, "not Windows")),
+        device_model=(spec.model if spec is not None else ""),
+        device=spec,
     )
     if not windows:
         env.notes.append(

@@ -189,9 +189,44 @@ Unchanged from the previous pass, plus these from the new architecture:
 | `--resume` after a real interruption | the persisted run against real state |
 | `travelready doctor` on the device | every probe against real Windows |
 
+## Device identity (milestone M1)
+
+### CODE VERIFIED
+
+| Area | Evidence |
+|---|---|
+| Model code + CPU decide the class; RC71L and RC73 split by chip | `test_device_identity.py` (synthetic CIM payloads) |
+| A Z1 Extreme CPU outside an Ally model is not an Ally | `test_device_identity.py` |
+| Unreadable model or CPU means `unknown`, never a guess | `test_device_identity.py` |
+| Override order: `TRAVELREADY_DEVICE`, saved choice, detection | `test_device_identity.py` |
+| Evidence tiers; only an exact device is SAFE | `test_device_identity.py`, `test_safety.py` |
+| A Z1 Ally, Xbox Ally, Legion Go or unknown device gets no SAFE change from Ally X evidence | `test_device_identity.py` |
+| Battery mode suggests the lowest published wattage of the chosen profile | `test_device_identity.py` |
+| No request to ROG Ally Life without recorded permission | `test_device_identity.py`, `test_cli.py`, `test_gui_regressions.py` |
+
+### VERIFIED ON A WINDOWS PC (not an Ally)
+
+On the development machine (GMKtec NucBox K8 Plus, Ryzen 7 8845HS with Radeon
+780M) on 2026-10-26: the probe ran in about 1.8 s, read every field, and
+classified the machine as unrecognised. The registry GPU-memory value read
+6 GB, matching 32 GB installed against 25.8 GB visible to Windows, which
+supports using it for the APU memory reservation. That still needs confirming
+on each Ally.
+
+### REQUIRES A ROG ALLY
+
+| Test | What it would prove |
+|---|---|
+| `test_device_probe_reads_a_real_machine` | the CIM query, registry and power API on the device |
+| `test_a_real_ally_is_classified_exactly` | the real model strings and CPU names map to the right class, and the GPU memory reservation is readable |
+
+Record the printed model, CPU and GPU-memory values per model here, and add
+the payloads to `tests/test_device_identity.py` beside the synthetic ones.
+
 Run on the device:
 
 ```
+travelready device
 travelready doctor
 travelready scan -v
 travelready scan --explain        # check the classification against your library

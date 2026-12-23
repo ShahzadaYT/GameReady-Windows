@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from pathlib import Path
 
 import pytest
 
+from helpers import clean_install_dir
 from travelready.library import GameEntry
 from travelready.optimiser import transaction as T
 from travelready.optimiser.configio import IniDocument
@@ -61,7 +63,8 @@ def _plan(path, profile, entry):
 
 
 def _entry():
-    return GameEntry(name="My Game", launcher="steam", expected_process="mygame.exe")
+    return GameEntry(name="My Game", launcher="steam", expected_process="mygame.exe",
+                     install_dir=clean_install_dir())
 
 
 def _approve(plan):
@@ -195,7 +198,8 @@ def test_apply_refuses_when_the_game_is_running(game_config, profile, tmp_path):
 
 
 def test_apply_refuses_when_a_config_rewriting_launcher_is_running(game_config, profile, tmp_path):
-    entry = GameEntry(name="My Game", launcher="ea", expected_process="mygame.exe")
+    entry = GameEntry(name="My Game", launcher="ea", expected_process="mygame.exe",
+                      install_dir=clean_install_dir())
     plan = _plan(game_config, profile, entry)
     table = FakeProcessTable([ProcInfo(12, "EADesktop.exe", r"C:\ea\EADesktop.exe", 1)])
     with pytest.raises(T.TransactionError, match="launcher is running"):
@@ -289,3 +293,69 @@ def test_empty_config_is_not_rewritten(tmp_path, profile):
     plan = build_plan(entry, profile, inspection)
     assert not plan.safe
     assert path.read_bytes() == b""
+
+
+# -- read-only file handling -------------------------------------------------
+
+def test_check_preconditions_rejects_readonly_file(tmp_path):
+    path = tmp_path / "readonly.ini"
+    path.write_text("[Test]\nkey=val\n", encoding="utf-8")
+    os.chmod(str(path), stat.S_IREAD)
+    try:
+        problems = T.check_preconditions(_entry(), file_path=str(path))
+        assert problems, "Should report problems for read-only file"
+        assert any("read-only" in p.lower() for p in problems)
+    finally:
+        os.chmod(str(path), stat.S_IWRITE)
+
+
+def test_apply_plan_refuses_readonly_file_and_leaves_no_backup(game_config, profile, tmp_path):
+    entry = _entry()
+    plan = _plan(game_config, profile, entry)
+    backup_dir = tmp_path / "backups_ro"
+    log_path = tmp_path / "log_ro.json"
+    original_bytes = game_config.read_bytes()
+
+    mode = os.stat(str(game_config)).st_mode
+    os.chmod(str(game_config), stat.S_IREAD)
+    try:
+        with pytest.raises(T.TransactionError, match="read-only"):
+            T.apply_plan(entry, plan, str(game_config), _approve(plan),
+                         table=FakeProcessTable(), backup_dir=backup_dir,
+                         log_path=log_path)
+    finally:
+        os.chmod(str(game_config), mode)    # S_IWRITE alone is unreadable on Linux
+
+    # Verify no backup was created
+    assert not backup_dir.exists() or not list(backup_dir.iterdir())
+    # Verify file content is completely untouched
+    assert game_config.read_bytes() == original_bytes
+
+
+def test_apply_plan_refuses_when_readonly_attribute_simulated(game_config, profile, tmp_path, monkeypatch):
+    entry = _entry()
+    plan = _plan(game_config, profile, entry)
+    backup_dir = tmp_path / "backups_sim_ro"
+    log_path = tmp_path / "log_sim_ro.json"
+
+    # Simulate Windows FILE_ATTRIBUTE_READONLY
+    real_stat = os.stat
+    class FakeStatResult:
+        def __init__(self, real):
+            self._real = real
+            self.st_size = real.st_size
+            self.st_mtime = real.st_mtime
+            self.st_mode = real.st_mode
+            self.st_file_attributes = 0x1  # FILE_ATTRIBUTE_READONLY
+
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+    monkeypatch.setattr(os, "stat", lambda p, *a, **kw: FakeStatResult(real_stat(p, *a, **kw)))
+
+    with pytest.raises(T.TransactionError, match="read-only"):
+        T.apply_plan(entry, plan, str(game_config), _approve(plan),
+                     table=FakeProcessTable(), backup_dir=backup_dir,
+                     log_path=log_path)
+
+    assert not backup_dir.exists() or not list(backup_dir.iterdir())

@@ -32,11 +32,21 @@ def run(capsys, *argv):
     return code, captured.out, captured.err
 
 
-def test_list_shows_the_whole_library(capsys, library):
-    code, out, _ = run(capsys, "--library", library, "-q", "list")
+def test_list_shows_the_whole_library_with_all(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "list", "--all")
     assert code == 0
     assert "Mafia: Definitive Edition" in out
     assert "All:162" in out
+
+
+def test_list_excludes_non_game_shortcuts_by_default(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "list")
+    assert code == 0
+    assert "Mafia: Definitive Edition" in out
+    assert "Bitwarden" not in out
+    assert "Microsoft Edge" not in out
+    assert "OneDrive" not in out
+    assert "All:135" in out
 
 
 def test_list_filters_by_launcher(capsys, library):
@@ -46,22 +56,28 @@ def test_list_filters_by_launcher(capsys, library):
 
 
 def test_list_json_is_machine_readable(capsys, library):
-    _, out, _ = run(capsys, "--library", library, "-q", "list", "--json")
+    _, out, _ = run(capsys, "--library", library, "-q", "list", "--json", "--all")
     rows = json.loads(out)
     assert len(rows) == 162
     assert {"id", "name", "launcher", "install_dir", "verification"} <= set(rows[0])
 
 
+def test_list_json_excludes_non_games_by_default(capsys, library):
+    _, out, _ = run(capsys, "--library", library, "-q", "list", "--json")
+    rows = json.loads(out)
+    assert len(rows) == 135
+
+
 def test_status_reports_unverifiable_games_honestly(capsys, library):
     _, out, _ = run(capsys, "--library", library, "-q", "status")
     assert "cannot be verified automatically" in out
-    assert "NOT READY" in out
+    assert "Needs you" in out and "READY" not in out
 
 
 def test_report_groups_by_readiness(capsys, library):
     _, out, _ = run(capsys, "--library", library, "-q", "report")
     assert "TRAVELREADY TRIP REPORT" in out
-    assert "READY" in out and "UNTESTED" in out
+    assert "Needs you (" in out
 
 
 def test_export_and_reimport(capsys, library, tmp_path):
@@ -72,19 +88,70 @@ def test_export_and_reimport(capsys, library, tmp_path):
     assert code == 0
 
 
-def test_settings_show_says_when_no_profile_exists(capsys, library):
-    code, out, _ = run(capsys, "--library", library, "-q",
-                       "settings", "show", "Mafia: Definitive Edition")
+def test_settings_show_estimates_for_a_game_without_a_file(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "settings", "show",
+                       "Mafia: Definitive Edition", "--offline")
     assert code == 0
-    assert "NOT FOUND" in out
-    assert "rogallylife.com" in out
-    assert "Cached ROG Ally Life games: 0" in out
-    assert "locally imported profiles: 0" in out
-    assert "settings update" in out
+    assert "Estimate, not tested on this game" in out
+    assert "set in the game's menu" in out and "Not applied:" in out
+
+
+def test_settings_preset_is_saved_and_used(capsys, library):
+    from travelready.preferences import Preferences
+
+    assert run(capsys, "settings", "preset", "battery")[0] == 0
+    assert Preferences.load().preset == "battery"
+    _, out, _ = run(capsys, "--library", library, "-q", "settings", "apply",
+                    "Mafia: Definitive Edition", "--offline", "--yes")
+    assert "Battery preset" in out
+
+
+def test_catalog_check(capsys, tmp_path):
+    assert run(capsys, "catalog", "check")[0] == 0
+    (tmp_path / "bad.json").write_text("{", encoding="utf-8")
+    code, _, err = run(capsys, "catalog", "check", str(tmp_path))
+    assert code == 1 and "bad.json" in err
+
+
+def test_settings_update_refuses_without_permission(capsys):
+    code, _, err = run(capsys, "settings", "update")
+    assert code == 4
+    assert "sync is off" in err
+    assert "settings permission --allow" in err
+
+
+def test_settings_permission_records_and_reports_the_decision(capsys):
+    code, out, _ = run(capsys, "settings", "permission")
+    assert code == 0 and "sync: OFF" in out
+    code, out, _ = run(capsys, "settings", "permission", "--allow",
+                       "--note", "emailed the site owner")
+    assert code == 0 and "sync: ON" in out and "emailed the site owner" in out
+    code, out, _ = run(capsys, "settings", "permission", "--deny")
+    assert code == 0 and "sync: OFF" in out
+
+
+def test_device_command_reports_the_device_and_how_it_was_decided(capsys):
+    code, out, _ = run(capsys, "device")
+    assert code == 0
+    assert "Device: ROG Ally X" in out
+    assert "TRAVELREADY_DEVICE" in out
+
+
+def test_device_command_saves_and_clears_a_choice(capsys, monkeypatch):
+    from travelready.preferences import Preferences
+
+    monkeypatch.delenv("TRAVELREADY_DEVICE")
+    code, out, _ = run(capsys, "device", "--set", "rog_ally_z1")
+    assert code == 0 and "ROG Ally (Ryzen Z1)" in out
+    assert Preferences.load().device_override == "rog_ally_z1"
+    code, _, _ = run(capsys, "device", "--auto")
+    assert code == 0 and Preferences.load().device_override == ""
+    code, _, err = run(capsys, "device", "--set", "toaster")
+    assert code == 2 and "Unknown device" in err
 
 
 def test_settings_show_reports_an_ambiguous_name(capsys, library):
-    code, _, err = run(capsys, "--library", library, "-q", "settings", "show", "DOOM")
+    code, _, err = run(capsys, "--library", library, "-q", "settings", "show", "DOOM", "--offline")
     assert code == 2
     assert "matched" in err
 
@@ -155,7 +222,7 @@ def test_redirected_doctor_output_is_written_not_raised(tmp_path):
     code, out, err = _run_redirected(tmp_path, "doctor", "--offline")
     assert "UnicodeEncodeError" not in err
     assert code in (0, 1), err            # 1 means doctor found problems
-    assert "✓" in out
+    assert "[OK]" in out          # ASCII markers: see test_console_stability
 
 
 def test_redirected_scan_output_is_written_not_raised(tmp_path):
@@ -171,3 +238,47 @@ def test_redirected_version_is_written(tmp_path):
     code, out, err = _run_redirected(tmp_path, "--version")
     assert code == 0, err
     assert out.strip() == f"TravelReady {__version__}"
+
+
+# -- mark: the user's game / not-a-game decision -------------------------------
+
+def test_mark_counts_an_unrecognised_entry_as_a_game(capsys, library):
+    from travelready.library import load_library
+
+    code, out, _ = run(capsys, "--library", library, "-q", "mark", "Play Dispatch",
+                       "--as", "game")
+    assert code == 0
+    assert "Play Dispatch: counted as a game" in out
+    entries, _ = load_library(library)
+    marked = [e for e in entries if e.name == "Play Dispatch"]
+    assert marked and all(e.category_override == "game" for e in marked)
+
+
+def test_mark_can_hand_the_decision_back(capsys, library):
+    run(capsys, "--library", library, "-q", "mark", "Play Dispatch", "--as", "game")
+    code, out, _ = run(capsys, "--library", library, "-q", "mark", "Play Dispatch",
+                       "--as", "auto")
+    assert code == 0
+    assert "not counted as a game" in out          # no game files here: unidentified
+
+
+def test_mark_refuses_an_ambiguous_name_and_changes_nothing(capsys, library):
+    before = open(library, "rb").read()
+    code, _, err = run(capsys, "--library", library, "-q", "mark", "Windows",
+                       "--as", "game")
+    assert code == 2
+    assert "Use the full name" in err
+    assert open(library, "rb").read() == before
+
+
+def test_mark_reports_an_unknown_name(capsys, library):
+    code, _, err = run(capsys, "--library", library, "-q", "mark", "No Such Game",
+                       "--as", "game")
+    assert code == 2
+    assert "scan --explain" in err
+
+
+def test_scan_explain_says_how_to_mark_a_missed_game(capsys, library):
+    code, out, _ = run(capsys, "--library", library, "-q", "scan", "--explain")
+    assert code == 0
+    assert 'travelready mark "<name>" --as game' in out

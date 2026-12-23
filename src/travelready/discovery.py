@@ -34,11 +34,13 @@ verification. See docs/ENGINEERING_ASSESSMENT.md §1.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
+from xml.etree import ElementTree
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .library import GameEntry, identity_key, normalize_launcher
@@ -59,7 +61,7 @@ _EXE_BLACKLIST = re.compile(
     r"crash|report|helper|updater|update|patcher|service|benchmark|server|editor|"
     r"config|tool|prereq|support|anti|eac|battleye|easyanticheat|launcher(?!.*game)|"
     r"overlay|cleanup|diag|touchup|activation|register|bootstrap|dotnet|oalinst|"
-    r"physx|ue4prereq|ue5prereq|quickboot|cef|handler)",
+    r"physx|ue4prereq|ue5prereq|quickboot|cef|handler|vconsole2?)",
     re.IGNORECASE,
 )
 
@@ -104,6 +106,7 @@ _XBOX_SKIP = (
     "zunevideo", "windows.photos", "microsoftstickynotes", "screensketch",
     "windowsbackup", "windowsclient", "mixedreality",
     "securityhealth", "windowscamera", "windowssoundrecorder",
+    "ad2f1837", "myhp", "hpprintercontrol", "hpsmart",
 )
 
 _EA_INFRA_DIRS = ("ea desktop", "electronic arts\\ea desktop", "origin",
@@ -177,45 +180,40 @@ def is_launcher_infrastructure(path: str) -> bool:
 # windows helpers (all read-only)
 # --------------------------------------------------------------------------
 
-def _run(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> str:
-    try:
-        proc = subprocess.run(list(cmd), capture_output=True, text=True,
-                              timeout=timeout, creationflags=_NO_WINDOW)
-        return proc.stdout or ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
-
-
-def _powershell(script: str, timeout: int = 60) -> str:
-    if not IS_WINDOWS:
-        return ""
-    exe = os.environ.get("TRAVELREADY_POWERSHELL") or "powershell"
-    return _run([exe, "-NoProfile", "-NonInteractive", "-Command", script], timeout)
-
-
 def _run_checked(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> Optional[str]:
-    """Like :func:`_run`, but ``None`` when the command did not answer.
+    """The command's output, or ``None`` when it did not answer.
 
-    ``_run`` returns ``""`` both for a command that ran and printed nothing and
-    for one that could not start, timed out or failed. Where that difference
-    is the answer, "cannot determine" must not read as "nothing there".
+    ``""`` is a command that ran and printed nothing. Where the difference is
+    the answer, "cannot determine" must not read as "nothing there".
     """
     try:
-        proc = subprocess.run(list(cmd), capture_output=True, text=True,
+        proc = subprocess.run(list(cmd), capture_output=True,
                               timeout=timeout, creationflags=_NO_WINDOW)
     except (OSError, subprocess.SubprocessError):
         return None
     if proc.returncode != 0:
         return None
-    return proc.stdout or ""
+    return proc.stdout.decode("utf-8", errors="replace") if proc.stdout else ""
 
 
-def _powershell_checked(script: str, timeout: int = 60) -> Optional[str]:
+def _run_with_status(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> tuple[bool, str]:
+    out = _run_checked(cmd, timeout)
+    return out is not None, out or ""
+
+
+def _run(cmd: Sequence[str], timeout: int = _SUBPROCESS_TIMEOUT) -> str:
+    return _run_with_status(cmd, timeout)[1]
+
+
+def _powershell_with_status(script: str, timeout: int = 60) -> tuple[bool, str]:
     if not IS_WINDOWS:
-        return None
+        return False, ""
     exe = os.environ.get("TRAVELREADY_POWERSHELL") or "powershell"
-    return _run_checked([exe, "-NoProfile", "-NonInteractive", "-Command", script],
-                        timeout)
+    return _run_with_status([exe, "-NoProfile", "-NonInteractive", "-Command", script], timeout)
+
+
+def _powershell(script: str, timeout: int = 60) -> str:
+    return _powershell_with_status(script, timeout)[1]
 
 
 def _read_registry_value(root, subkey: str, name: str) -> str:
@@ -255,13 +253,23 @@ def _iter_registry_subkeys(root, subkey: str) -> List[str]:
     return out
 
 
+#: Subdirectories inside a game installation that hold SDK/modding/legacy tools
+#: rather than the primary game binary.
+_TOOL_SUBDIR_TOKENS = ("\\tools\\", "\\redmod\\", "\\modkit\\", "\\sdk\\", "\\legacy\\")
+
+
+def _is_tool_subdir(path: str) -> bool:
+    low = str(path or "").lower().replace("/", "\\")
+    return any(tok in low for tok in _TOOL_SUBDIR_TOKENS)
+
+
 def largest_game_exe(directory: str, *, lister=None) -> str:
     """The most plausible game executable in ``directory``.
 
     Largest non-blacklisted ``.exe``, searched a few levels deep. ``lister`` is
     injected by tests so the choice logic can be exercised without a filesystem.
     """
-    candidates: List[Tuple[int, str]] = []
+    candidates: List[Tuple[int, int, str]] = []
     if lister is not None:
         rows = list(lister(directory))
     else:
@@ -287,11 +295,14 @@ def largest_game_exe(directory: str, *, lister=None) -> str:
         leaf = os.path.basename(path.replace("\\", "/"))
         if is_blacklisted_exe(leaf) or is_launcher_infrastructure(path):
             continue
-        candidates.append((size, path))
+        # Deprioritise tool/modkit/legacy subdirectories so e.g. REDmod scc.exe
+        # or CS:GO legacy binaries never beat the real game executable.
+        tier = 1 if _is_tool_subdir(path) else 0
+        candidates.append((tier, -size, path))
     if not candidates:
         return ""
-    candidates.sort(key=lambda t: (-t[0], t[1]))
-    return candidates[0][1]
+    candidates.sort()
+    return candidates[0][2]
 
 
 def infer_launcher_from_path(path: str) -> str:
@@ -334,20 +345,135 @@ XBOX_DIR_REASON = (
 )
 
 
+_START_APPS_CACHE: Optional[Tuple[float, List[Tuple[str, str]]]] = None
+_START_APPS_CACHE_TTL: float = 15.0
+_START_APPS_HEALTHY: bool = True
+
+_STORE_FAMILIES_CACHE: Optional[Tuple[float, List[str]]] = None
+_STORE_EXECUTABLES_CACHE: Dict[str, str] = {}
+_STORE_PACKAGE_META_CACHE: Dict[str, Tuple[str, str]] = {}
+_XBOX_DISCOVERY_CACHE: Optional[Tuple[float, List[GameEntry]]] = None
+
+
+def read_exe_file_version(exe_path: str) -> str:
+    """Read FileVersion (e.g. '1.2.3.4') from a Windows PE executable using version.dll.
+
+    Returns '' when unavailable, off-Windows, or when the file has no version resource.
+    """
+    if not IS_WINDOWS or not exe_path:
+        return ""
+    path_str = str(exe_path).strip()
+    if not path_str or not os.path.isfile(path_str):
+        return ""
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        version_dll = ctypes.windll.version
+        dummy = ctypes.wintypes.DWORD(0)
+        size = version_dll.GetFileVersionInfoSizeW(path_str, ctypes.byref(dummy))
+        if not size:
+            return ""
+        buf = ctypes.create_string_buffer(size)
+        if not version_dll.GetFileVersionInfoW(path_str, 0, size, buf):
+            return ""
+        ptr = ctypes.c_void_p()
+        length = ctypes.wintypes.UINT(0)
+        if not version_dll.VerQueryValueW(buf, "\\", ctypes.byref(ptr), ctypes.byref(length)):
+            return ""
+        if not ptr.value or length.value < 52:
+            return ""
+
+        class _VS_FIXEDFILEINFO(ctypes.Structure):
+            _fields_ = [
+                ("dwSignature", ctypes.wintypes.DWORD),
+                ("dwStrucVersion", ctypes.wintypes.DWORD),
+                ("dwFileVersionMS", ctypes.wintypes.DWORD),
+                ("dwFileVersionLS", ctypes.wintypes.DWORD),
+            ]
+
+        info = ctypes.cast(ptr, ctypes.POINTER(_VS_FIXEDFILEINFO)).contents
+        if info.dwSignature != 0xFEEF04BD:
+            return ""
+        major = (info.dwFileVersionMS >> 16) & 0xFFFF
+        minor = info.dwFileVersionMS & 0xFFFF
+        build = (info.dwFileVersionLS >> 16) & 0xFFFF
+        rev = info.dwFileVersionLS & 0xFFFF
+        return f"{major}.{minor}.{build}.{rev}"
+    except Exception:
+        return ""
+
+
+def _populate_exe_version(entry: GameEntry) -> None:
+    """Best-effort EXE FileVersion fallback when no manifest version was extracted."""
+    if entry.game_version or not entry.exe_path:
+        return
+    ver = read_exe_file_version(entry.exe_path)
+    if ver:
+        entry.game_version = ver
+        entry.version_source = "exe_file_version"
+
+
+def is_start_apps_healthy() -> bool:
+    """True if the last Get-StartApps query succeeded without timeout or error."""
+    return _START_APPS_HEALTHY
+
+
+def clear_start_apps_cache() -> None:
+    """Invalidate all cached Get-StartApps and Xbox discovery data."""
+    global _START_APPS_CACHE, _STORE_FAMILIES_CACHE, _STORE_EXECUTABLES_CACHE, _STORE_PACKAGE_META_CACHE, _XBOX_DISCOVERY_CACHE, _START_APPS_HEALTHY
+    _START_APPS_CACHE = None
+    _STORE_FAMILIES_CACHE = None
+    _STORE_EXECUTABLES_CACHE = {}
+    _STORE_PACKAGE_META_CACHE = {}
+    _XBOX_DISCOVERY_CACHE = None
+    _START_APPS_HEALTHY = True
+    try:
+        from .launchers import XboxAdapter
+        XboxAdapter._installed_cache = None
+    except (ImportError, AttributeError):
+        pass
+
+
+def clear_xbox_cache() -> None:
+    """Alias for clear_start_apps_cache."""
+    clear_start_apps_cache()
+
+
 _START_APPS_SCRIPT = (
     "Get-StartApps | ForEach-Object { Write-Output ($_.Name + '|' + $_.AppID) }"
 )
 
 
-def get_start_apps() -> List[Tuple[str, str]]:
+def get_start_apps(max_age: float = _START_APPS_CACHE_TTL) -> List[Tuple[str, str]]:
     """``(name, AppUserModelID)`` pairs from Windows application registration.
 
     These AppIDs are the OFFICIAL launch targets usable via
-    ``shell:AppsFolder\\<AppID>``. Read-only. Empty also when PowerShell could
-    not answer; :func:`start_apps_probe` keeps that difference.
+    ``shell:AppsFolder\\<AppID>``. Read-only.
+    Cached in memory for ``max_age`` seconds to prevent redundant PowerShell
+    subprocesses during library scans and assessment cycles.
     """
-    out = _powershell(_START_APPS_SCRIPT, timeout=60)
-    return parse_start_apps(out)
+    global _START_APPS_CACHE, _START_APPS_HEALTHY
+    import time
+
+    now = time.monotonic()
+    if _START_APPS_CACHE is not None:
+        cached_time, cached_result = _START_APPS_CACHE
+        if (now - cached_time) < max_age:
+            return list(cached_result)
+
+    ok, out = _powershell_with_status(
+        _START_APPS_SCRIPT,
+        timeout=60,
+    )
+    _START_APPS_HEALTHY = ok
+    if not ok:
+        # Failure or timeout: do not cache failure as a valid empty response
+        return []
+    result = parse_start_apps(out)
+    if result:  # an empty answer is cheap to ask again and never worth pinning
+        _START_APPS_CACHE = (now, list(result))
+    return result
 
 
 def start_apps_probe() -> Optional[List[Tuple[str, str]]]:
@@ -357,8 +483,8 @@ def start_apps_probe() -> Optional[List[Tuple[str, str]]]:
     the Xbox app is installed: a timeout or a failed PowerShell is "cannot
     determine", never "not installed".
     """
-    out = _powershell_checked(_START_APPS_SCRIPT, timeout=60)
-    return None if out is None else parse_start_apps(out)
+    apps = get_start_apps()
+    return apps if is_start_apps_healthy() else None
 
 
 def parse_start_apps(output: str) -> List[Tuple[str, str]]:
@@ -373,15 +499,28 @@ def parse_start_apps(output: str) -> List[Tuple[str, str]]:
     return apps
 
 
-def store_package_families() -> List[str]:
-    """PackageFamilyNames of Store-signed packages (read-only)."""
-    out = _powershell(
+def store_package_families(max_age: float = _START_APPS_CACHE_TTL) -> List[str]:
+    """PackageFamilyNames of Store-signed packages (read-only). Cached for ``max_age`` seconds."""
+    global _STORE_FAMILIES_CACHE
+    import time
+
+    now = time.monotonic()
+    if _STORE_FAMILIES_CACHE is not None:
+        cached_time, cached_families = _STORE_FAMILIES_CACHE
+        if (now - cached_time) < max_age:
+            return list(cached_families)
+
+    ok, out = _powershell_with_status(
         "Get-AppxPackage | Where-Object { $_.SignatureKind -eq 'Store' -and "
         "-not $_.IsFramework -and -not $_.IsResourcePackage } | "
         "Select-Object -ExpandProperty PackageFamilyName",
         timeout=90,
     )
-    return [line.strip() for line in (out or "").splitlines() if line.strip()]
+    if not ok:
+        return []
+    families = [line.strip() for line in (out or "").splitlines() if line.strip()]
+    _STORE_FAMILIES_CACHE = (now, list(families))
+    return families
 
 
 def store_executables(pfns: Sequence[str]) -> Dict[str, str]:
@@ -389,23 +528,44 @@ def store_executables(pfns: Sequence[str]) -> Dict[str, str]:
 
     Uses ``Get-AppxPackageManifest``, which reads the manifest the package
     already publishes. No package file is opened, modified or bypassed.
-    Restored from the older build — its removal is why Xbox entries in the
-    supplied library all carry ``expected_process: ''``.
+    Batches package queries into a single PowerShell invocation and caches results
+    to eliminate per-game PowerShell subprocesses.
     """
     if not pfns:
         return {}
-    chunks = []
-    for pfn in pfns:
-        p = str(pfn).replace("'", "''")
-        chunks.append(
-            f"$pkg = Get-AppxPackage | Where-Object {{ $_.PackageFamilyName -eq '{p}' }} "
-            f"| Select-Object -First 1; if ($pkg) {{ try {{ "
-            f"$m = Get-AppxPackageManifest -Package $pkg.PackageFullName; "
-            f"$exe = $m.Package.Applications.Application.Executable; "
-            f"if ($exe -is [array]) {{ $exe = $exe[0] }}; "
-            f"if ($exe) {{ Write-Output ('{p}|' + $exe) }} }} catch {{ }} }}"
+
+    needed = [p for p in pfns if p not in _STORE_EXECUTABLES_CACHE]
+    if needed:
+        pfn_literals = ", ".join(f"'{p.replace(chr(39), chr(39)*2)}'" for p in needed)
+        script = (
+            f"$target_pfns = @({pfn_literals}); "
+            "$pfn_set = New-Object 'System.Collections.Generic.HashSet[string]' (,[string[]]$target_pfns); "
+            "$all_pkgs = Get-AppxPackage | Where-Object { $pfn_set.Contains($_.PackageFamilyName) }; "
+            "foreach ($pkg in $all_pkgs) { try { "
+            "$m = Get-AppxPackageManifest -Package $pkg.PackageFullName; "
+            "$exe = $m.Package.Applications.Application.Executable; "
+            "if ($exe -is [array]) { $exe = $exe[0] }; "
+            "$ver = $m.Package.Identity.Version; "
+            "if (-not $ver) { $ver = $pkg.Version }; "
+            "if ($exe) { Write-Output ($pkg.PackageFamilyName + '|' + $exe + '|' + $pkg.PackageFullName + '|' + $ver) } } catch { } }"
         )
-    return parse_store_executables(_powershell("; ".join(chunks), timeout=180))
+        ok, out = _powershell_with_status(script, timeout=120)
+        if ok and out:
+            parsed = parse_store_executables(out)
+            _STORE_EXECUTABLES_CACHE.update(parsed)
+            _STORE_PACKAGE_META_CACHE.update(parse_store_package_metadata(out))
+
+    return {p: _STORE_EXECUTABLES_CACHE[p] for p in pfns if p in _STORE_EXECUTABLES_CACHE}
+
+
+def store_package_metadata(pfns: Sequence[str]) -> Dict[str, Tuple[str, str]]:
+    """PackageFamilyName -> (PackageFullName, Version) from cached manifest queries."""
+    if not pfns:
+        return {}
+    missing = [p for p in pfns if p not in _STORE_PACKAGE_META_CACHE and p not in _STORE_EXECUTABLES_CACHE]
+    if missing:
+        store_executables(missing)
+    return {p: _STORE_PACKAGE_META_CACHE[p] for p in pfns if p in _STORE_PACKAGE_META_CACHE}
 
 
 def parse_store_executables(output: str) -> Dict[str, str]:
@@ -413,17 +573,32 @@ def parse_store_executables(output: str) -> Dict[str, str]:
     for line in (output or "").splitlines():
         if "|" not in line:
             continue
-        pfn, exe = line.rsplit("|", 1)
-        exe = exe.strip().replace("/", "\\").split("\\")[-1]
+        parts = line.split("|")
+        pfn = parts[0].strip()
+        exe = parts[1].strip().replace("/", "\\").split("\\")[-1]
         if not exe.lower().endswith(".exe"):
             continue
-        result[pfn.strip()] = exe
+        result[pfn] = exe
+    return result
+
+
+def parse_store_package_metadata(output: str) -> Dict[str, Tuple[str, str]]:
+    """Parse PFN|exe|PackageFullName|Version lines into pfn -> (full_name, version)."""
+    result: Dict[str, Tuple[str, str]] = {}
+    for line in (output or "").splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 4:
+            continue
+        pfn, _exe, full_name, version = parts[0], parts[1], parts[2], parts[3]
+        if pfn and (full_name or version):
+            result[pfn] = (full_name, version)
     return result
 
 
 def make_xbox_entry(name: str, app_id: str, expected_process: str = "",
                     package_family_name: str = "", install_dir: str = "",
-                    reason: str = "") -> GameEntry:
+                    reason: str = "", *, game_version: str = "",
+                    version_source: str = "", package_full_name: str = "") -> GameEntry:
     """Build an Xbox entry.
 
     Launch is always the official ``shell:AppsFolder\\<AppID>`` route. What
@@ -450,16 +625,75 @@ def make_xbox_entry(name: str, app_id: str, expected_process: str = "",
         verification=VERIFY_AUTO if automatic else VERIFY_MANUAL,
         origin="auto",
         notes=reason or (XBOX_AUTO_REASON if automatic else XBOX_MANUAL_REASON),
+        game_version=game_version,
+        version_source=version_source,
+        package_full_name=package_full_name,
     )
 
 
-def scan_xbox_games_folder(root: str = r"C:\XboxGames", *, lister=None) -> Dict[str, dict]:
+XBOX_ROOT = r"C:\XboxGames"
+
+
+def game_config_executables(folder: str) -> List[str]:
+    """Program names listed in ``folder``'s ``MicrosoftGame.config``.
+
+    This is the game itself. The package manifest often names
+    ``GameLaunchHelper.exe``, Microsoft's starter, instead.
+    """
+    try:
+        root = ElementTree.parse(Path(folder) / "MicrosoftGame.Config").getroot()
+    except (OSError, ElementTree.ParseError):
+        return []
+    names = [leaf(node.get("Name", "")) for node in root.iter("Executable")]
+    return list(dict.fromkeys(n for n in names if n.lower().endswith(".exe")
+                              and n.lower() != "gamelaunchhelper.exe"))
+
+
+def repair_xbox_entry(entry: GameEntry, root: str = "") -> bool:
+    """Give a saved Xbox entry the game's real program name. True if changed."""
+    if entry.launcher != "xbox":
+        return False
+    helper = "gamelaunchhelper.exe"
+    stale = (leaf(entry.expected_process).lower() == helper
+             or any(leaf(n).lower() == helper for n in entry.alt_processes))
+    if entry.expected_process and not stale:
+        return False
+    folder, names = "", []
+    if entry.install_dir:
+        for parent in (Path(entry.install_dir), *Path(entry.install_dir).parents[:4]):
+            names = game_config_executables(str(parent))
+            if names:
+                folder = str(parent)
+                break
+    if not names:
+        try:
+            children = list(Path(root or XBOX_ROOT).iterdir())
+        except OSError:
+            children = []
+        for child in children:
+            if identity_key(child.name) == identity_key(entry.name):
+                folder = str(child / "Content")
+                names = game_config_executables(folder)
+                break
+    if not names and not stale:
+        return False
+    entry.expected_process = names[0] if names else ""
+    entry.alt_processes = list(dict.fromkeys(
+        [n for n in entry.alt_processes if leaf(n).lower() != helper] + names[1:]))
+    if names:
+        entry.install_dir = entry.install_dir or folder
+        entry.verification, entry.mode = "auto", "standard"
+    return True
+
+
+def scan_xbox_games_folder(root: str = "", *, lister=None) -> Dict[str, dict]:
     """Map identity key -> ``{name, install_dir, exe_path}`` for ``C:\\XboxGames``.
 
     This folder is ordinary readable filesystem, not the protected
     ``WindowsApps`` store. Supplying the executable from here is what lets an
     Xbox game be launched via ``shell:AppsFolder`` *and* verified by process.
     """
+    root = root or XBOX_ROOT
     found: Dict[str, dict] = {}
     if lister is not None:
         rows = list(lister(root))
@@ -477,27 +711,41 @@ def scan_xbox_games_folder(root: str = r"C:\XboxGames", *, lister=None) -> Dict[
     for title, path in rows:
         content = str(as_path(path) / "Content")
         exe = largest_game_exe(content) or largest_game_exe(path)
-        if not exe:
+        names = game_config_executables(content)
+        if not exe and not names:
             continue
         found[identity_key(title)] = {
             "name": title,
-            "install_dir": str(as_path(exe).parent),
+            "install_dir": str(as_path(exe).parent) if exe else content,
             "exe_path": exe,
-            "expected_process": os.path.basename(exe.replace("\\", "/")),
+            "expected_process": names[0] if names else os.path.basename(exe.replace("\\", "/")),
+            "from_config": bool(names),
         }
     return found
 
 
-def discover_xbox(cancel_event=None, progress: Progress = None) -> List[GameEntry]:
+def discover_xbox(cancel_event=None, progress: Progress = None,
+                  max_age: float = _START_APPS_CACHE_TTL) -> List[GameEntry]:
     """Discover Store / Xbox / Game Pass games.
 
     Cross-references Windows application registration (``Get-StartApps``) with
     Store-signed packages, resolves the real game executable from each package
     manifest, and falls back to the ``C:\\XboxGames`` install folder. Read-only;
     nothing is bypassed.
+    Reuses discovery results within ``max_age`` seconds during repeated scans.
     """
+    global _XBOX_DISCOVERY_CACHE
+    import time
+
     if not IS_WINDOWS:
         return []
+
+    now = time.monotonic()
+    if _XBOX_DISCOVERY_CACHE is not None:
+        cached_time, cached_entries = _XBOX_DISCOVERY_CACHE
+        if (now - cached_time) < max_age:
+            return list(cached_entries)
+
     apps = get_start_apps()
     if not apps:
         return []
@@ -513,22 +761,38 @@ def discover_xbox(cancel_event=None, progress: Progress = None) -> List[GameEntr
             continue
         wanted[app_id] = (name, pfn)
     manifest_exes = store_executables(sorted({pfn for _, pfn in wanted.values()}))
+    manifest_meta = store_package_metadata(sorted({pfn for _, pfn in wanted.values()}))
     folder = scan_xbox_games_folder()
 
     entries: List[GameEntry] = []
     for app_id, (name, pfn) in sorted(wanted.items()):
         exe_name = manifest_exes.get(pfn, "")
+        full_name, pkg_ver = manifest_meta.get(pfn, ("", ""))
         install_dir = ""
         reason = XBOX_AUTO_REASON if exe_name else ""
         hit = folder.get(identity_key(name))
+        exe_ver = ""
+        if exe_name.lower() == "gamelaunchhelper.exe":
+            exe_name, reason = "", ""
         if hit:
             install_dir = hit["install_dir"]
-            if not exe_name:
+            if not exe_name or hit.get("from_config"):
                 exe_name = hit["expected_process"]
                 reason = XBOX_DIR_REASON
-        entries.append(make_xbox_entry(name, app_id, exe_name, pfn, install_dir, reason))
+            if not pkg_ver and hit.get("exe_path"):
+                exe_ver = read_exe_file_version(hit["exe_path"])
+        game_ver = pkg_ver or exe_ver
+        ver_src = "appx_manifest" if pkg_ver else ("exe_file_version" if exe_ver else "")
+        entries.append(make_xbox_entry(
+            name, app_id, exe_name, pfn, install_dir, reason,
+            game_version=game_ver,
+            version_source=ver_src,
+            package_full_name=full_name,
+        ))
         if progress:
             progress(f"Xbox: {name}")
+
+    _XBOX_DISCOVERY_CACHE = (now, list(entries))
     return entries
 
 
@@ -538,7 +802,8 @@ def discover_xbox(cancel_event=None, progress: Progress = None) -> List[GameEntr
 
 #: Fields a launchable entry may adopt from a verifiable duplicate.
 _MERGE_FIELDS = ("expected_process", "install_dir", "exe_path", "working_dir",
-                 "package_family_name", "app_user_model_id")
+                 "package_family_name", "app_user_model_id",
+                 "game_version", "version_source", "package_full_name")
 
 
 def _launch_quality(entry: GameEntry) -> int:
@@ -642,7 +907,7 @@ def parse_vdf_paths(text: str) -> List[str]:
 def parse_acf(text: str) -> dict:
     """The fields TravelReady needs from a Steam ``appmanifest_*.acf``."""
     out = {}
-    for key in ("appid", "name", "installdir"):
+    for key in ("appid", "name", "installdir", "buildid"):
         m = re.search(r'"%s"\s+"([^"]*)"' % key, text or "", re.IGNORECASE)
         if m:
             out[key] = m.group(1)
@@ -685,12 +950,17 @@ def discover_steam(cancel_event=None, progress: Progress = None) -> List[GameEnt
             seen.add(appid)
             game_dir = str(as_path(lib) / "common" / (installdir or name))
             exe = largest_game_exe(game_dir)
+            buildid = str(data.get("buildid") or "").strip()
+            exe_ver = read_exe_file_version(exe) if (not buildid and exe) else ""
+            game_ver = buildid or exe_ver
+            ver_src = "steam_buildid" if buildid else ("exe_file_version" if exe_ver else "")
             entries.append(GameEntry(
                 name=name, launcher="steam", source="steam",
                 exe_path=exe, working_dir=game_dir, install_dir=game_dir,
                 launch_method="uri", launch_target=f"steam://rungameid/{appid}",
                 expected_process=os.path.basename(exe.replace("\\", "/")) if exe else "",
                 notes=f"Steam AppID {appid}", origin="auto",
+                game_version=game_ver, version_source=ver_src,
             ))
             if progress:
                 progress(f"Steam: {name}")
@@ -743,12 +1013,13 @@ def discover_ea(cancel_event=None, progress: Progress = None) -> List[GameEntry]
     catalogued as a game — which the supplied library shows happening.
     """
     entries: List[GameEntry] = []
+    icons = display_icons()
     for title, install_dir in sorted(ea_install_dirs().items()):
         if cancel_event is not None and cancel_event.is_set():
             return entries
         if is_blacklisted_name(title) or is_launcher_infrastructure(install_dir):
             continue
-        exe = largest_game_exe(install_dir)
+        exe = game_exe(install_dir, icons.get(install_dir.lower(), ""))
         entries.append(GameEntry(
             name=title, launcher="ea", source="ea",
             exe_path=exe, install_dir=install_dir, working_dir=install_dir,
@@ -789,13 +1060,20 @@ def discover_epic(cancel_event=None, progress: Progress = None) -> List[GameEntr
         if not name or is_blacklisted_name(name) or not app_name:
             continue
         full_exe = str(as_path(install_dir) / exe) if install_dir and exe else ""
+        app_ver = str(data.get("AppVersionString") or "").strip()
+        exe_ver = read_exe_file_version(full_exe) if (not app_ver and full_exe) else ""
+        game_ver = app_ver or exe_ver
+        ver_src = "epic_manifest" if app_ver else ("exe_file_version" if exe_ver else "")
         entries.append(GameEntry(
             name=name, launcher="epic", source="epic",
             exe_path=full_exe, install_dir=install_dir, working_dir=install_dir,
             expected_process=os.path.basename(exe.replace("/", "\\")) if exe else "",
             launch_method="uri",
             launch_target=f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true",
-            notes="Epic Games Launcher manifest.", origin="auto",
+            # The namespace is how the bundled anti-cheat list identifies Epic games.
+            notes=f"Epic Games Launcher manifest. Epic namespace {data.get('CatalogNamespace') or 'unknown'}",
+            origin="auto",
+            game_version=game_ver, version_source=ver_src,
         ))
         if progress:
             progress(f"Epic: {name}")
@@ -826,15 +1104,47 @@ def _uninstall_entries(match: Callable[[str, str], bool]) -> List[Tuple[str, str
     return out
 
 
+def game_exe(install_dir: str, display_icon: str = "") -> str:
+    """The program to start when the store offers no link.
+
+    The uninstall entry's ``DisplayIcon`` usually names the game itself; the
+    largest ``.exe`` is only the fallback.
+    """
+    icon = str(display_icon or "").strip().strip('"').split(",")[0].strip().strip('"')
+    if (icon.lower().endswith(".exe") and os.path.isfile(icon)
+            and not is_blacklisted_exe(leaf(icon))
+            and os.path.normcase(icon).startswith(os.path.normcase(install_dir).rstrip("\\/") + os.sep)):
+        return icon
+    return largest_game_exe(install_dir)
+
+
+def display_icons() -> Dict[str, str]:
+    """``install directory (lower case) -> DisplayIcon`` from the uninstall keys."""
+    if not IS_WINDOWS:
+        return {}
+    import winreg
+    out: Dict[str, str] = {}
+    for base in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                 r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
+        for sub in _iter_registry_subkeys(winreg.HKEY_LOCAL_MACHINE, base):
+            key = base + "\\" + sub
+            icon = _read_registry_value(winreg.HKEY_LOCAL_MACHINE, key, "DisplayIcon")
+            location = _read_registry_value(winreg.HKEY_LOCAL_MACHINE, key, "InstallLocation")
+            if icon and location:
+                out[location.rstrip("\\").lower()] = icon
+    return out
+
+
 def _registry_launcher_discoverer(launcher: str, token: str, note: str):
     def _discover(cancel_event=None, progress: Progress = None) -> List[GameEntry]:
         entries: List[GameEntry] = []
+        icons = display_icons()
         for name, install_dir in _uninstall_entries(lambda hay, n: token in hay):
             if cancel_event is not None and cancel_event.is_set():
                 return entries
             if is_blacklisted_name(name) or is_launcher_infrastructure(install_dir):
                 continue
-            exe = largest_game_exe(install_dir)
+            exe = game_exe(install_dir, icons.get(install_dir.lower(), ""))
             entries.append(GameEntry(
                 name=name, launcher=launcher, source=launcher,
                 exe_path=exe, install_dir=install_dir, working_dir=install_dir,
@@ -848,8 +1158,92 @@ def _registry_launcher_discoverer(launcher: str, token: str, note: str):
     return _discover
 
 
+def _gog_manifest_exe_and_version(install_dir: str, title: str) -> Tuple[Optional[str], str, str]:
+    """Read authoritative ``goggame-*.info`` metadata in ``install_dir``.
+
+    Returns ``(exe_path_or_None, build_id, version_source)`` where ``exe_path``
+    is ``None`` only when no matching ``goggame-*.info`` manifest exists (so the
+    caller may fall back to ``largest_game_exe``). When a matching manifest
+    exists with empty ``playTasks`` (e.g. a DLC or mod tool such as REDmod),
+    returns ``("", build_id, version_source)`` to fail closed.
+    """
+    root = Path(install_dir)
+    if not root.is_dir():
+        return None, "", ""
+    try:
+        info_files = sorted(root.glob("goggame-*.info"))
+    except OSError:
+        return None, "", ""
+    if not info_files:
+        return None, "", ""
+
+    parsed: List[dict] = []
+    for f in info_files:
+        try:
+            data = json.loads(f.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(data, dict):
+                parsed.append(data)
+        except (OSError, ValueError):
+            continue
+    if not parsed:
+        return None, "", ""
+
+    title_low = str(title or "").strip().lower()
+    chosen = next(
+        (d for d in parsed if str(d.get("name") or "").strip().lower() == title_low),
+        None,
+    )
+    if chosen is None:
+        chosen = next(
+            (d for d in parsed if d.get("gameId") and d.get("gameId") == d.get("rootGameId")),
+            parsed[0],
+        )
+
+    build_id = str(chosen.get("buildId") or "").strip()
+    ver_src = "gog_buildid" if build_id else ""
+    tasks = chosen.get("playTasks")
+    if not isinstance(tasks, list) or not tasks:
+        # DLC/add-on manifest with no standalone game launch task: fail closed.
+        return "", build_id, ver_src
+
+    game_tasks = [t for t in tasks if isinstance(t, dict) and t.get("type") == "FileTask" and t.get("category") == "game"]
+    primary_tasks = [t for t in tasks if isinstance(t, dict) and t.get("type") == "FileTask" and t.get("isPrimary") and t.get("category") != "launcher"]
+    for task in game_tasks + primary_tasks:
+        rel = str(task.get("path") or "").strip()
+        if not rel:
+            continue
+        candidate = root / rel.replace("\\", "/")
+        if candidate.is_file():
+            return str(candidate), build_id, ver_src
+    return "", build_id, ver_src
+
+
+def discover_gog(cancel_event=None, progress: Progress = None) -> List[GameEntry]:
+    entries: List[GameEntry] = []
+    for name, install_dir in _uninstall_entries(lambda hay, n: "gog" in hay):
+        if cancel_event is not None and cancel_event.is_set():
+            return entries
+        if is_blacklisted_name(name) or is_launcher_infrastructure(install_dir):
+            continue
+        manifest_exe, build_id, ver_src = _gog_manifest_exe_and_version(install_dir, name)
+        exe = largest_game_exe(install_dir) if manifest_exe is None else manifest_exe
+        exe_ver = read_exe_file_version(exe) if (not build_id and exe) else ""
+        game_ver = build_id or exe_ver
+        final_ver_src = ver_src or ("exe_file_version" if exe_ver else "")
+        entries.append(GameEntry(
+            name=name, launcher="gog", source="gog",
+            exe_path=exe, install_dir=install_dir, working_dir=install_dir,
+            expected_process=os.path.basename(exe.replace("\\", "/")) if exe else "",
+            launch_method="exe" if exe else "",
+            notes="GOG Galaxy entry.", origin="auto",
+            game_version=game_ver, version_source=final_ver_src,
+        ))
+        if progress:
+            progress(f"gog: {name}")
+    return entries
+
+
 discover_ubisoft = _registry_launcher_discoverer("ubisoft", "ubisoft", "Ubisoft Connect entry.")
-discover_gog = _registry_launcher_discoverer("gog", "gog", "GOG Galaxy entry.")
 discover_battlenet = _registry_launcher_discoverer("battlenet", "battle.net", "Battle.net entry.")
 
 
@@ -868,12 +1262,29 @@ def resolve_shortcut(path: str) -> str:
     return (out or "").strip().splitlines()[0].strip() if (out or "").strip() else ""
 
 
-def discover_shortcuts(cancel_event=None, progress: Progress = None) -> List[GameEntry]:
-    roots = [
-        Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-        Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
-        Path.home() / "Desktop",
-    ]
+_SKIP_SHORTCUT_DIRS = frozenset({
+    "administrative tools",
+    "windows administrative tools",
+    "system tools",
+    "windows system",
+    "windows powershell",
+    "windows accessories",
+    "accessibility",
+    "windows ease of access",
+    "startup",
+    "maintenance",
+})
+
+
+def discover_shortcuts(cancel_event=None, progress: Progress = None,
+                       roots: Optional[Sequence[Path]] = None) -> List[GameEntry]:
+    if roots is None:
+        roots = [
+            Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+            Path.home() / "Desktop",
+        ]
+    windir = os.environ.get("WINDIR", r"C:\Windows").lower()
     entries: List[GameEntry] = []
     for root in roots:
         if not root.is_dir():
@@ -885,21 +1296,33 @@ def discover_shortcuts(cancel_event=None, progress: Progress = None) -> List[Gam
         for link in links:
             if cancel_event is not None and cancel_event.is_set():
                 return entries
+            try:
+                rel_parts = [p.lower() for p in link.relative_to(root).parts[:-1]]
+                if any(part in _SKIP_SHORTCUT_DIRS for part in rel_parts):
+                    continue
+            except ValueError:
+                pass
             name = link.stem
             if is_blacklisted_name(name) or is_blacklisted_exe(name):
                 continue
             target = resolve_shortcut(str(link))
             if not target or is_launcher_infrastructure(target) or is_blacklisted_exe(target):
                 continue
+            if target.lower().startswith(windir):
+                continue
             install_dir = str(as_path(target).parent)
-            entries.append(GameEntry(
+            entry = GameEntry(
                 name=name, launcher=infer_launcher_from_path(target),
                 source="shortcut", exe_path=target,
                 install_dir=install_dir, working_dir=install_dir,
                 expected_process=os.path.basename(target.replace("\\", "/")),
                 launch_method="shortcut", launch_target=str(link),
                 notes="Start menu / desktop shortcut.", origin="auto",
-            ))
+            )
+            from .classification import classify_entry
+            if not classify_entry(entry).is_game:
+                continue
+            entries.append(entry)
             if progress:
                 progress(f"Shortcut: {name}")
     return entries
@@ -997,4 +1420,7 @@ def auto_scan(sources: Optional[Sequence[str]] = None, cancel_event=None,
         found.extend(discover(source, cancel_event, progress))
     if custom_folders:
         found.extend(discover_custom_folders(custom_folders, cancel_event, progress))
-    return merge_entries(found)
+    merged = merge_entries(found)
+    for entry in merged:
+        _populate_exe_version(entry)
+    return merged

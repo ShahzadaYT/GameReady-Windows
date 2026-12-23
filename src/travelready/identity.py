@@ -28,10 +28,12 @@ distinction the Xbox regression collapsed.
 
 from __future__ import annotations
 
+import ntpath
+
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
-from .library import GameEntry, effective_launch_method, identity_key
+from .library import is_pseudo_path, GameEntry, effective_launch_method, identity_key
 from .textnorm import fold
 
 
@@ -58,6 +60,18 @@ class Installation:
     @property
     def executable(self) -> str:
         return self.entry.exe_path
+
+    @property
+    def version(self) -> str:
+        return self.entry.game_version
+
+    @property
+    def version_source(self) -> str:
+        return self.entry.version_source
+
+    @property
+    def package_full_name(self) -> str:
+        return self.entry.package_full_name
 
     @property
     def launch_method(self) -> str:
@@ -132,11 +146,18 @@ class GameIdentity:
         """
         if not self.installations:
             return None
+        # Of the entries for one program, only the most store-like may start it.
+        ranks: Dict[str, int] = {}
+        for i in self.installations:
+            program = _program(i.entry)
+            ranks[program] = max(ranks.get(program, 0), _store_rank(i.entry))
+        ranks.pop("", None)
         order = {"steam": 0, "xbox": 1, "epic": 2, "ea": 3, "ubisoft": 4,
                  "gog": 5, "battlenet": 6, "other": 9}
         return sorted(
             self.installations,
-            key=lambda i: (0 if i.can_verify else 1,
+            key=lambda i: (_store_rank(i.entry) < ranks.get(_program(i.entry), 0),
+                           0 if i.can_verify else 1,
                            order.get(i.launcher, 8),
                            i.entry.name.lower()),
         )[0]
@@ -185,8 +206,93 @@ def _canonical_title(entries: Sequence[GameEntry]) -> str:
     return sorted(entries, key=score)[0].name
 
 
+#: ``source`` values meaning a store's own list of installed games named it.
+CATALOGUE_SOURCES = frozenset({"steam", "epic", "gog", "ea", "ubisoft", "battlenet", "xbox"})
+
+
+def _program(entry: GameEntry) -> str:
+    """The program an entry starts, comparably; "" when it names none."""
+    path = str(entry.exe_path or "").strip()
+    if not path or is_pseudo_path(path):
+        return ""
+    return ntpath.normcase(ntpath.normpath(path))      # Windows rules on any host
+
+
+def _store_rank(entry: GameEntry) -> int:
+    """How much an entry is the store's own, by what it can do, not its ``launcher``:
+    a folder scan files its finds under the store's name too.
+
+    2: it starts through the store (a store URI or app ID). 1: a store's list
+    named it but it starts its program (EA, GOG, Ubisoft). 0: found on disk.
+    """
+    target = str(entry.launch_target or "").strip()
+    if entry.app_user_model_id or (target and is_pseudo_path(target)):
+        return 2
+    return int(str(entry.source or "").strip().lower() in CATALOGUE_SOURCES)
+
+
+def _join_same_program(grouped: Dict[str, List[GameEntry]], order: List[str]):
+    """Join groups that start the same program. Returns the joined keys.
+
+    Two store entries with different launch targets may share one starter, so
+    such a program joins nothing: a game must never vanish into another.
+    """
+    holders: Dict[str, List[str]] = {}
+    targets: Dict[str, set] = {}
+    for key in order:
+        for entry in grouped[key]:
+            program = _program(entry)
+            if program:
+                holders.setdefault(program, []).append(key)
+                if _store_rank(entry) == 2:      # only store routes can conflict
+                    targets.setdefault(program, set()).add(entry.launch_target.lower())
+    joined, moved = set(), {}
+    for program, keys in holders.items():
+        if len(targets.get(program, ())) > 1:
+            continue
+        keys = list(dict.fromkeys(moved.get(k, k) for k in keys))
+        if len(keys) < 2:
+            if len([e for e in grouped[keys[0]] if _program(e) == program]) > 1:
+                joined.add(keys[0])
+            continue
+        # The store entry's key survives, so what is filed under it still fits.
+        keys.sort(key=lambda k: -max(map(_store_rank, grouped[k])))
+        keep = keys[0]
+        for key in keys[1:]:
+            grouped[keep] += grouped.pop(key)
+            order.remove(key)
+            joined.discard(key)
+            moved = {k: (keep if v == key else v) for k, v in moved.items()}
+            moved[key] = keep
+        joined.add(keep)
+    return joined
+
+
+def _share_results(group: Sequence[GameEntry], keep: GameEntry) -> None:
+    """Copy onto ``keep`` what the other entries of the same program proved."""
+    def newest(field: str) -> GameEntry:
+        return max(group, key=lambda e: getattr(e, field))      # ISO stamps sort
+
+    if not keep.last_result:
+        other = newest("last_ready")
+        other = other if other.last_result else next((e for e in group if e.last_result), keep)
+        keep.last_result, keep.last_ready = other.last_result, other.last_ready
+    online = newest("online_launch_at")
+    if online.online_launch_at > keep.online_launch_at:
+        keep.online_launch_at, keep.windows_build = online.online_launch_at, online.windows_build
+    proven = newest("offline_verified_at")
+    if proven.offline_verified_at > keep.offline_verified_at:
+        keep.offline_verified_at = proven.offline_verified_at
+        keep.offline_verified_build = proven.offline_verified_build
+    keep.offline_failed_at = newest("offline_failed_at").offline_failed_at
+    if keep.offline_verified_at > keep.offline_failed_at:
+        keep.offline_failed_at = ""
+    keep.ownership = keep.ownership or next((e.ownership for e in group if e.ownership), "")
+
+
 def build_identities(entries: Sequence[GameEntry],
-                     *, include_infrastructure: bool = False) -> List[GameIdentity]:
+                     *, include_infrastructure: bool = False,
+                     fold_dlc: bool = False) -> List[GameIdentity]:
     """Group a flat library into per-game identities.
 
     Grouping uses :func:`travelready.library.identity_key`, the conservative
@@ -213,10 +319,13 @@ def build_identities(entries: Sequence[GameEntry],
             order.append(key)
         grouped[key].append(entry)
 
+    joined = _join_same_program(grouped, order)
     identities: List[GameIdentity] = []
     for key in order:
         group = grouped[key]
-        canonical = _canonical_title(group)
+        top = max(map(_store_rank, group))
+        stored = [e for e in group if _store_rank(e) == top] if key in joined and top else []
+        canonical = _canonical_title(stored or group)
         identity = GameIdentity(
             key=key,
             canonical_title=canonical,
@@ -224,8 +333,41 @@ def build_identities(entries: Sequence[GameEntry],
         )
         for entry in group:
             identity.add_alias(entry.name)
+        if key in joined:
+            _share_results(group, identity.best_installation().entry)
         identities.append(identity)
-    return identities
+
+    return _fold_dlc_identities(identities) if fold_dlc else identities
+
+
+def _fold_dlc_identities(identities: List[GameIdentity]) -> List[GameIdentity]:
+    """Fold DLC/expansion/modkit cards under their parent GameIdentity when present."""
+    by_norm: Dict[str, GameIdentity] = {
+        fold(i.canonical_title): i for i in identities if fold(i.canonical_title)
+    }
+    absorbed: set[int] = set()
+    for ident in identities:
+        raw = ident.canonical_title.strip()
+        parent_candidate = ""
+        if ":" in raw:
+            parent_candidate = raw.split(":", 1)[0].strip()
+        else:
+            for suffix in (" redmod", " modkit", " dlc", " soundtrack", " artbook", " expansion"):
+                if raw.lower().endswith(suffix):
+                    parent_candidate = raw[: -len(suffix)].strip()
+                    break
+        if not parent_candidate:
+            continue
+        parent = by_norm.get(fold(parent_candidate))
+        if parent is None or parent is ident:
+            continue
+        parent.installations.extend(ident.installations)
+        parent.add_alias(ident.canonical_title)
+        for al in ident.aliases:
+            parent.add_alias(al)
+        absorbed.add(id(ident))
+
+    return [i for i in identities if id(i) not in absorbed]
 
 
 def find_identity(identities: Sequence[GameIdentity], name: str) -> Optional[GameIdentity]:

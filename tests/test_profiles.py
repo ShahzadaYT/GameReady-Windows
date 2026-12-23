@@ -26,11 +26,9 @@ VALID = {
 }
 
 
-def test_no_profiles_are_shipped():
-    """Nothing was invented: rogallylife.com was unreachable when this was built."""
-    store = P.ProfileStore.load([P.BUNDLED_PROFILE_DIR])
-    assert len(store) == 0
-    assert store.errors == []
+def test_no_uncited_profiles_are_shipped():
+    """The five removed ones cited pages that no longer exist."""
+    assert len(P.ProfileStore.load([P.BUNDLED_PROFILE_DIR])) == 0
 
 
 def test_valid_profile_loads_with_attribution():

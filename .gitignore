@@ -5,3 +5,43 @@ dist/
 *.egg-info/
 .pytest_cache/
 .venv/
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# --- Source-only GitHub backup policy (2026-11-19) ---
+# Large assets stay on the NAS (Y:\AI), not in GitHub. Source, configs,
+# manifests, tests and small assets must stay tracked. Do not add a pattern
+# here that could match source code.
+# Model weights and checkpoints
+*.gguf
+*.safetensors
+*.ckpt
+*.onnx
+*.engine
+*.pt
+*.pth
+# Generated media (root-anchored so source folders named output/ stay tracked)
+/output/
+/outputs/
+*.mp4
+*.mov
+*.mkv
+*.webm
+# Caches, build output, runtime data
+.cache/
+.next/
+.turbo/
+.parcel-cache/
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+dist/
+/build/
+.pnpm-store/
+/.data/
+*.wt
+*.sst
+*.log

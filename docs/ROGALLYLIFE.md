@@ -103,6 +103,26 @@ schema that only fits one game.
 
 ## 3. Retrieval strategy
 
+### Off until permission is recorded
+
+As of 2026-10-26 the site's `robots.txt` carries
+`Content-Signal: search=yes, ai-train=no, ai-input=no`, disallows named AI
+agents, and explains that the site depends on direct visits for its ad and
+affiliate revenue. The site offers no API, feed or licence. `robots.txt`
+admitting a generic user agent is not a licence to copy and re-display the
+content, so **sync is off by default** and the client refuses every live
+request until the user records permission:
+
+```
+travelready settings permission --allow --note "who agreed, when"
+```
+
+Opening a post in the browser (**View source**) is a visit and is always
+available. Existing caches are left as they are. The decision lives in
+`preferences.json` in the data directory and is shown by `travelready doctor`.
+
+### Routes, once permitted
+
 In preference order, all read-only:
 
 1. **WordPress REST API** — `/wp-json/wp/v2/posts`, `/wp-json/wp/v2/pages`,

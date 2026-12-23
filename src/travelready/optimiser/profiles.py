@@ -63,6 +63,13 @@ def user_profile_dir() -> Path:
     return data_subdir("profiles")
 
 
+def load_knowledge_base():
+    """Load the bundled offline G2 KnowledgeBase without altering ProfileStore."""
+    from .kb import KnowledgeBase
+
+    return KnowledgeBase.load()
+
+
 # --------------------------------------------------------------------------
 # validation
 # --------------------------------------------------------------------------
@@ -290,6 +297,11 @@ def fetch_profile_source(game_name: str, *, opener=None, timeout: int = 20) -> s
     url = rog_ally_life_search_url(game_name)
     if opener is None:
         from urllib.request import urlopen
+
+        from .rogallylife.client import SourceNotPermitted, sync_permitted
+
+        if not sync_permitted():
+            raise SourceNotPermitted()
         opener = urlopen
     with opener(url, timeout=timeout) as response:
         return response.read().decode("utf-8", errors="replace")

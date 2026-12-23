@@ -78,7 +78,7 @@ def test_start_apps_probe_off_windows_cannot_determine(monkeypatch):
 def test_get_start_apps_is_unchanged_for_discovery(monkeypatch):
     """Scanning still treats a failed probe as no apps; only presence differs."""
     monkeypatch.setattr(d, "IS_WINDOWS", True)
-    monkeypatch.setattr(d, "_run", lambda cmd, timeout=0: "")
+    monkeypatch.setattr(d, "_run_checked", lambda cmd, timeout=0: None)
     assert d.get_start_apps() == []
 
 
@@ -207,3 +207,58 @@ def test_discovery_never_enumerates_the_protected_windowsapps_store():
     assert "windowsapps" in source.lower(), "the guard must be explicit"
     # and the guard must actually skip it
     assert any("windowsapps" in folder.lower() for folder in d._COMMON_DIRS)
+
+
+# -- shortcut discovery tests ------------------------------------------------
+
+def test_discover_shortcuts_filters_administrative_folders(tmp_path, monkeypatch):
+    root = tmp_path / "Start Menu" / "Programs"
+    admin = root / "Administrative Tools"
+    admin.mkdir(parents=True)
+    (admin / "Disk Cleanup.lnk").write_text("dummy")
+
+    system = root / "System Tools"
+    system.mkdir(parents=True)
+    (system / "Task Manager.lnk").write_text("dummy")
+
+    steam = root / "Steam"
+    steam.mkdir(parents=True)
+    (steam / "Cyberpunk 2077.lnk").write_text("dummy")
+
+    def mock_resolve(path):
+        if "Cyberpunk" in path:
+            return r"C:\Steam\steamapps\common\Cyberpunk 2077\bin\x64\Cyberpunk2077.exe"
+        return r"C:\Windows\System32\cleanmgr.exe"
+
+    monkeypatch.setattr(d, "resolve_shortcut", mock_resolve)
+    monkeypatch.setattr(d, "IS_WINDOWS", True)
+
+    entries = d.discover_shortcuts(roots=[root])
+    names = [e.name for e in entries]
+    assert "Disk Cleanup" not in names
+    assert "Task Manager" not in names
+    assert "Cyberpunk 2077" in names
+
+
+def test_discover_shortcuts_filters_windows_directory_targets(tmp_path, monkeypatch):
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir(parents=True)
+    (desktop / "cmd.lnk").write_text("dummy")
+
+    monkeypatch.setattr(d, "resolve_shortcut", lambda p: r"C:\Windows\System32\cmd.exe")
+    monkeypatch.setattr(d, "IS_WINDOWS", True)
+
+    entries = d.discover_shortcuts(roots=[desktop])
+    assert not entries
+
+
+def test_discover_shortcuts_filters_non_game_shortcuts(tmp_path, monkeypatch):
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir(parents=True)
+    (desktop / "Bitwarden.lnk").write_text("dummy")
+
+    monkeypatch.setattr(d, "resolve_shortcut", lambda p: r"C:\Program Files\Bitwarden\Bitwarden.exe")
+    monkeypatch.setattr(d, "IS_WINDOWS", True)
+
+    entries = d.discover_shortcuts(roots=[desktop])
+    assert not entries

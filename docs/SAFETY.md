@@ -18,6 +18,40 @@ The design goal is that targeting such a component is **difficult or
 impossible**, not merely discouraged. The rules below are enforced in code and
 pinned by `tests/test_safety.py`.
 
+## Anti-cheat games
+
+This policy **lowers the risk. It is not a guarantee**, and the app must not
+claim one. A game can use anti-cheat that neither the list nor the file check
+knows about.
+
+`anticheat.py` answers `protected`, `clear` or `unknown`, always with a reason.
+`unknown` is treated as protected everywhere.
+
+* **The list** is a snapshot of
+  [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet)
+  (MIT; licence, commit and date are in `src/travelready/data/anticheat/`),
+  matched by Steam ID or Epic namespace, then by exact title. It only lists
+  games that *have* anti-cheat, so absence from it proves nothing.
+* **The file check** reads names in the game's install folder and opens nothing.
+  `clear` needs that check to finish. A missing, empty or unreadable folder, a
+  linked folder, too many files, a Battle.net game (Blizzard's Warden leaves no
+  file to find), or an install folder that was only guessed from
+  a shortcut or folder scan gives `unknown`.
+
+| For a protected or unknown game | |
+|---|---|
+| Config files | Never written. `apply_plan` refuses, so no screen can bypass it. Change settings in the game's own menu. |
+| Undo | Still restores a backup of your original file. |
+| Lossless Scaling | Not suggested. |
+| Helper programs | Anti-cheat programs seen running (by the same names the file check uses, and BattlEye's `<game>_BE.exe`) are never asked to close, never forced and never waited for. |
+| Closing | Asked to close normally, several times, never forced. If it stays open the run names it, starts nothing else, and carries on by itself once you close it. |
+
+Store apps the game starts (EA, Ubisoft and the others) are left alone, with
+everything they start themselves.
+
+For every game: no injection, no DLL swaps, no memory reading, no launch-argument
+changes and no elevation.
+
 ## How it is enforced
 
 ### Whitelist first
@@ -60,14 +94,46 @@ TDP, power mode, fan profile, VRAM allocation, Armoury Crate, AMD Adrenalin and
 Windows power plans are classified MANUAL. TravelReady shows them so you can
 apply them yourself; it does not change them.
 
+### Only evidence for this exact device is applicable
+
+A recommendation's device check compares the devices its evidence covers with
+the device TravelReady is running on (detected, or chosen by the user). Only an
+exact match can be SAFE. A sibling with the same APU (Z1 Extreme Ally and Ally
+X) is CAUTION, shown and never applied; a different chip or an unrecognised
+device is MANUAL. There is no fixed default device: code that is not told which
+device to plan for uses the detected one, and an unrecognised device never
+receives a SAFE change. The check runs again inside the transaction immediately
+before writing.
+
+### No requests to ROG Ally Life without recorded permission
+
+The source client refuses every live request, including `robots.txt` and the
+reachability probe, until the user records permission
+(`travelready settings permission --allow`). Device detection reads hardware
+information only, through documented interfaces, and writes nothing.
+
 ### Process safety
 
 `processes.py` refuses to terminate any PID in `PROTECTED_PROCESSES` — anti-cheat,
 DRM, launcher authentication and OS components — and the refusal lives inside
 `ProcessTable.terminate`, so no caller can route around it. There is no
-force parameter. Cleanup only ever touches the tree TravelReady started or
+force parameter. A forced close happens only when the game is `clear` and no
+protected process is in its tree. Cleanup only ever touches the tree TravelReady started or
 positively identified as the game, and it never kills a process to make a
 settings write possible: if the game or launcher is running, you close it.
+
+A process is identified by its PID, image name and start time, never by its
+PID alone: Windows reuses PIDs, so after a game exits an unrelated program can
+take its number. A child counts only if it started after its parent. Every
+target's identity is checked again immediately before it is closed, and a PID
+that now belongs to another program is reported and left alone.
+
+## The offline rehearsal
+
+TravelReady never turns the network off. It opens Windows' airplane mode page
+(`ms-settings:network-airplanemode`) and refuses to start while anything still
+answers. The rehearsal uses the same launch and close cycle as Prepare, with the
+same anti-cheat, protected-process and store-app rules.
 
 ## Launch targets are data, not commands
 
@@ -128,6 +194,7 @@ anything opens a file in a write mode or calls `os.replace`.
 
 ## Writing, when it happens
 
+0. verify the game is `clear` of anti-cheat (above);
 1. verify the game is not running;
 2. verify a config-rewriting launcher is not running;
 3. re-resolve the target path;

@@ -1,0 +1,39 @@
+{
+  "schema_version": "1",
+  "game_name": "Baldur's Gate 3",
+  "device": "rog_ally_x",
+  "source": "ROG Ally Life",
+  "source_url": "https://rogallylife.com/2023/08/03/baldurs-gate-3-rog-ally-settings/",
+  "source_date": "2024-08-10",
+  "recommendations": [
+    {
+      "key": "resolution",
+      "value": "1920x1080"
+    },
+    {
+      "key": "graphics_quality",
+      "value": "Low"
+    },
+    {
+      "key": "fsr_mode",
+      "value": "Quality"
+    },
+    {
+      "key": "shadow_quality",
+      "value": "Low"
+    },
+    {
+      "key": "texture_quality",
+      "value": "Medium"
+    },
+    {
+      "key": "frame_rate_limit",
+      "value": "30"
+    },
+    {
+      "key": "tdp_watts",
+      "value": "25",
+      "category": "device"
+    }
+  ]
+}

@@ -22,7 +22,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from . import __version__
 from .apppaths import backups_dir, data_dir, data_file
-from .environment import Environment, current
+from .environment import Environment, current, probe_network
 from .library import LIBRARY_FILE, GameEntry, identity_key, load_library
 
 OK = "OK"
@@ -30,7 +30,7 @@ WARN = "WARN"
 PROBLEM = "PROBLEM"
 INFO = "INFO"
 
-_MARKS = {OK: "✓", WARN: "⚠", PROBLEM: "✗", INFO: "·"}
+_MARKS = {OK: "[OK] ", WARN: "[WARN]", PROBLEM: "[FAIL]", INFO: "[INFO]"}
 
 
 @dataclass
@@ -47,7 +47,7 @@ class Finding:
 
     @property
     def mark(self) -> str:
-        return _MARKS.get(self.status, "?")
+        return _MARKS.get(self.status, "[?]  ")
 
     @property
     def repairable(self) -> bool:
@@ -90,7 +90,7 @@ class DoctorReport:
         return not self.problems
 
     def describe(self) -> str:
-        lines = [f"TravelReady doctor — version {__version__}", "=" * 58]
+        lines = [f"TravelReady doctor - version {__version__}", "=" * 58]
         for section, findings in self.by_section().items():
             lines += ["", section]
             lines += [f.line() for f in findings]
@@ -102,12 +102,12 @@ class DoctorReport:
             lines.append("What to do:")
             for finding in self.problems + self.warnings:
                 if finding.fix_hint:
-                    lines.append(f"  • {finding.name}: {finding.fix_hint}")
+                    lines.append(f"  * {finding.name}: {finding.fix_hint}")
         elif self.warnings:
             lines.append(f"No problems. {len(self.warnings)} warning(s).")
             for finding in self.warnings:
                 if finding.fix_hint:
-                    lines.append(f"  • {finding.name}: {finding.fix_hint}")
+                    lines.append(f"  * {finding.name}: {finding.fix_hint}")
         else:
             lines.append("Everything checks out.")
         if self.repairable:
@@ -147,7 +147,10 @@ def _check_application(report: DoctorReport) -> None:
 
 
 def _check_environment(report: DoctorReport, env: Environment) -> None:
+    from .preferences import rogallylife_sync_allowed
+
     section = "Environment"
+    sync_on = rogallylife_sync_allowed()
     for name, capability in env.summary().items():
         status = OK if capability else WARN
         hint = ""
@@ -155,14 +158,53 @@ def _check_environment(report: DoctorReport, env: Environment) -> None:
             if name == "Windows":
                 hint = "Discovery, launching and verification need Windows."
             elif name == "Internet":
-                hint = "Run 'travelready settings update' when you are online."
+                if sync_on:
+                    hint = "Run 'travelready settings update' when you are online."
+                else:
+                    # Not contacting the site is the chosen behaviour, not a fault.
+                    status = INFO
             elif name == "ROG Ally":
-                hint = "Profiles are written for the ROG Ally; check they apply."
+                hint = ("If this is a supported handheld, choose it with "
+                        "'travelready device --set <device>' or in Settings.")
             elif name == "PowerShell":
                 hint = "Xbox discovery and process paths need PowerShell."
         report.add(section, name, status, capability.detail, fix_hint=hint)
     if env.device_model:
         report.add(section, "Device model", INFO, env.device_model)
+
+
+def _check_device(report: DoctorReport, env: Environment) -> None:
+    """Which device recommendations are judged against, and what was read."""
+    from .device import DEVICE_UNKNOWN, DeviceSpec, classify, current_spec, resolve_device
+
+    section = "Device"
+    if env.device is not None:
+        spec = env.device
+    elif env.windows:
+        spec = current_spec()
+    else:
+        spec = DeviceSpec(problems=["not probed in this environment"])
+    chosen = resolve_device(spec=spec)
+    status = OK if chosen.device_class != DEVICE_UNKNOWN else WARN
+    report.add(section, "Recommendations judged for", status, chosen.name,
+               fix_hint=("" if status == OK else
+                         "Recommendations are shown for reference only. If this is a "
+                         "supported handheld, choose it in Settings."))
+    report.add(section, "How it was decided", INFO, chosen.reason)
+    detected = classify(spec)
+    if chosen.origin in ("override", "environment") and detected.device_class != chosen.device_class:
+        report.add(section, "Detection alone says", WARN, detected.name,
+                   fix_hint="Check the device choice in Settings.")
+    gpu = spec.gpu
+    for label, value in (("CPU", spec.cpu), ("GPU", gpu.name),
+                         ("GPU driver", gpu.driver_version),
+                         ("GPU memory", f"{spec.gpu_memory_gb:g} GB" if spec.gpu_memory_gb else ""),
+                         ("Memory", f"{spec.ram_installed_gb:g} GB" if spec.ram_installed_gb else ""),
+                         ("Display mode", gpu.display_mode),
+                         ("Power", spec.power_source)):
+        report.add(section, label, INFO, value or "could not be read")
+    for problem in spec.problems:
+        report.add(section, "Could not determine", WARN, problem)
 
 
 def _check_launchers(report: DoctorReport, env: Environment) -> None:
@@ -208,13 +250,13 @@ def _check_library(report: DoctorReport, library_path: Optional[Path]) -> None:
     if non_games:
         names = ", ".join(e.name for e in non_games[:3])
         report.add(section, "Non-games in the library", INFO,
-                   f"{len(non_games)} ({names}…) — excluded from every count",
+                   f"{len(non_games)} ({names}...) - excluded from every count",
                    fix_hint="See 'travelready scan --explain' for the reasons.")
     flagged = [(e, classify_entry(e)) for e in games]
     flagged = [(e, c) for e, c in flagged if c.warning]
     if flagged:
         report.add(section, "Games with a bad executable", WARN,
-                   f"{len(flagged)} ({flagged[0][0].name}…)",
+                   f"{len(flagged)} ({flagged[0][0].name}...)",
                    fix_hint="Re-scan so discovery can find the real executable.")
 
     identities = build_identities(games)
@@ -257,16 +299,29 @@ def _check_source(report: DoctorReport, env: Environment) -> None:
     from .optimiser.rogallylife.cache import ProfileCache
     from .optimiser.rogallylife.parser import PARSER_VERSION
 
+    from .preferences import Preferences
+
     section = SOURCE_NAME
+    prefs = Preferences.load()
+    sync_on = prefs.rogallylife_sync_allowed
+    if sync_on:
+        decided = f" ({prefs.rogallylife_decided_at})" if prefs.rogallylife_decided_at else ""
+        report.add(section, "Sync permission", INFO, f"on{decided}")
+    else:
+        report.add(section, "Sync permission", INFO,
+                   "off: GameReady does not download from the site",
+                   fix_hint=("Turn it on only once you have the site's permission: "
+                             "'travelready settings permission --allow'."))
     cache = ProfileCache()
     stats = cache.stats()
     if not stats["files"]:
-        report.add(section, "Cached recommendations", WARN, "none",
-                   fix_hint="Run 'travelready settings update' while you are online.")
+        report.add(section, "Cached recommendations", WARN if sync_on else INFO, "none",
+                   fix_hint=("Run 'travelready settings update' while you are online."
+                             if sync_on else ""))
     else:
         report.add(section, "Cached recommendations", OK,
                    f"{stats['files']} games, {stats['profiles']} profiles")
-    report.add(section, "Last sync", INFO if stats["last_sync"] else WARN,
+    report.add(section, "Last sync", INFO if (stats["last_sync"] or not sync_on) else WARN,
                stats["last_sync"] or "never")
     report.add(section, "Parser version", INFO, str(PARSER_VERSION))
 
@@ -280,11 +335,13 @@ def _check_source(report: DoctorReport, env: Environment) -> None:
     else:
         report.add(section, "Entries from an older parser", OK, "none")
 
-    if not env.network:
-        report.add(section, "Source reachable", WARN, env.network.detail,
+    if not sync_on:
+        report.add(section, "Source reachable", INFO, "not checked while sync is off")
+    elif not (source := probe_network()):
+        report.add(section, "Source reachable", WARN, source.detail,
                    fix_hint="Cached profiles still work offline.")
     else:
-        report.add(section, "Source reachable", OK, env.network.detail)
+        report.add(section, "Source reachable", OK, source.detail)
 
 
 def _mark_stale(cache, keys: Sequence[str]) -> None:
@@ -339,7 +396,7 @@ def _check_run_state(report: DoctorReport) -> None:
         return
     if run.resumable:
         report.add(section, "Saved run", INFO,
-                   f"{run.completed}/{run.total} done — "
+                   f"{run.completed}/{run.total} done - "
                    f"resume with 'travelready prepare --resume'")
     else:
         report.add(section, "Saved run", OK,
@@ -358,6 +415,7 @@ def run_doctor(*, env: Optional[Environment] = None,
     report = DoctorReport()
     _check_application(report)
     _check_environment(report, env)
+    _check_device(report, env)
     _check_launchers(report, env)
     _check_library(report, library_path)
     _check_source(report, env)

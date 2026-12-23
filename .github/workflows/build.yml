@@ -1,0 +1,92 @@
+name: build
+
+# Builds the Windows download on a clean GitHub machine and scans it with
+# Defender. A version tag also publishes it as a pre-release.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      # Compile PyInstaller's bootloader here: the prebuilt one is shared with
+      # many other programs, including malware, and antivirus tools know it.
+      - name: Install build tools
+        run: |
+          python -m pip install pytest
+          python -m pip install --no-binary pyinstaller pyinstaller==6.22.3
+        env:
+          PYINSTALLER_COMPILE_BOOTLOADER: "1"
+      - name: Run tests
+        run: python -m pytest -q
+        env:
+          PYTHONPATH: src
+      - name: Build
+        run: pyinstaller --noconfirm travelready.spec
+      - name: Scan with Microsoft Defender
+        shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          Set-MpPreference -DisableArchiveScanning $false
+          # The runner image excludes its drives from scanning; undo that.
+          foreach ($path in (Get-MpPreference).ExclusionPath) { Remove-MpPreference -ExclusionPath $path }
+          & $mp -SignatureUpdate
+          if ($LASTEXITCODE -ne 0) { throw "Defender signature update failed" }
+          $out = & $mp -Scan -ScanType 3 -File "$PWD\dist\TravelReady" -DisableRemediation
+          $code = $LASTEXITCODE
+          $out
+          if ($code -ne 0 -or ($out -match "was skipped")) { throw "Defender did not pass the build" }
+      - name: Zip and checksum
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist/TravelReady -DestinationPath TravelReady-windows-x64.zip
+          $hash = (Get-FileHash TravelReady-windows-x64.zip -Algorithm SHA256).Hash
+          "$hash  TravelReady-windows-x64.zip" | Set-Content SHA256.txt
+          "SHA-256: $hash" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: TravelReady-windows-x64
+          path: |
+            TravelReady-windows-x64.zip
+            SHA256.txt
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: TravelReady-windows-x64
+      - name: Publish pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          printf '%s\n' \
+            'Beta: not yet tested on a handheld or with real games.' '' \
+            'Download the zip, choose Extract All, then open TravelReady.exe.' \
+            'It is not code-signed, so Windows may ask: More info, then Run anyway.' '' \
+            "SHA-256: $(cut -d' ' -f1 SHA256.txt)" > notes.md
+          # The release may already exist if the tag was made on the website.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" TravelReady-windows-x64.zip SHA256.txt --clobber
+            gh release edit "$TAG" --prerelease --notes-file notes.md
+          else
+            gh release create "$TAG" TravelReady-windows-x64.zip SHA256.txt \
+              --prerelease --verify-tag --title "TravelReady ${TAG#v}" --notes-file notes.md
+          fi

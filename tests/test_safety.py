@@ -115,9 +115,30 @@ def test_anticheat_named_settings_are_blocked():
 # -- device targeting --------------------------------------------------------
 
 def test_profile_for_another_device_is_never_automatic():
-    for device in ("rog_ally", "rog_xbox_ally", "rog_xbox_ally_x",
+    for device in ("rog_ally", "rog_ally_z1", "rog_xbox_ally", "rog_xbox_ally_x",
+                   "steam_deck", "legion_go"):
+        assert S.classify_device(device, "rog_ally_x").safety != SAFE
+    # Other chips, other product lines: reference only.
+    for device in ("rog_ally_z1", "rog_xbox_ally", "rog_xbox_ally_x",
                    "steam_deck", "legion_go"):
         assert S.classify_device(device, "rog_ally_x").safety == MANUAL
+
+
+def test_a_same_chip_sibling_is_caution_never_safe():
+    """The Z1 Extreme Ally and the Ally X share an APU but not memory or battery."""
+    verdict = S.classify_device("rog_ally", "rog_ally_x")
+    assert verdict.safety == CAUTION
+    assert "16 GB" in verdict.reason and "24 GB" in verdict.reason
+
+
+def test_evidence_covering_several_devices_matches_any_of_them():
+    assert S.classify_device(["rog_ally", "rog_ally_x"], "rog_ally").safety == SAFE
+    assert S.classify_device(["rog_ally", "rog_ally_x"], "rog_ally_x").safety == SAFE
+    assert S.classify_device(["rog_ally", "rog_ally_x"], "rog_ally_z1").safety == MANUAL
+
+
+def test_an_unrecognised_device_never_gets_a_safe_change():
+    assert S.classify_device(["rog_ally", "rog_ally_x"], "unknown").safety == MANUAL
 
 
 def test_unknown_device_requires_research():

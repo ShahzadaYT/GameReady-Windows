@@ -1,0 +1,29 @@
+{
+ "_comment": "Trimmed real response from deckverified.games (data: DeckSettings, GPL-3.0). Test fixture only, never shipped.",
+ "reports": [
+  {
+   "html_url": "https://github.com/DeckSettings/game-reports-steamos/issues/403",
+   "updated_at": "2026-01-10T19:24:31Z",
+   "data": {
+    "device": "Lenovo Legion Go S",
+    "target_framerate": "60+ FPS",
+    "frame_limit": null,
+    "tdp_limit": null,
+    "game_display_settings": "#### DISPLAY\n- **MONITOR:** 1\n- **VSYNC:** Off\n- **MAXIMUM FPS:** Off\n- **WINDOWED MODE:** Windowed Borderless\n- **RESOLUTION:** 1440x900\n- **HDR MODE:** None\n- **NVIDIA REFLEX LOW LATENCY:** Off\n- **INTEL® XE LOW LATENCY:** Off",
+    "game_graphics_settings": "#### QUICK PRESET\n- **QUICK PRESET:** Custom\n- **TEXTURE QUALITY:** High\n\n#### RESOLUTION SCALING\n- **RESOLUTION SCALING:** Intel® XeSS Super Resolution 2.0\n- **INTEL® XESS SUPER RESOLUTION 2.0:** Ultra Quality\n- **INTEL® XESS SUPER RESOLUTION 2.0 SHARPNESS:** 0.50\n\n#### FRAME GENERATION\n- **FRAME GENERATION:** Off\n\n#### RAY TRACING\n- **RAY TRACING:** Off\n- **PATH TRACING:** Off\n- **PATH TRACING IN PHOTO MODE:** Off\n\n#### PERFORMANCE\n- **CROWD DENSITY:** Low\n\n#### BASIC\n- **FIELD OF VIEW:** 80\n- **FILM GRAIN:** Off\n- **CHROMATIC ABERRATION:** Off\n- **DEPTH OF FIELD:** On\n- **LENS FLARE:** On\n- **MOTION BLUR:** High\n- **VIGNETTE:** On\n\n#### ADVANCED\n- **CONTACT SHADOWS:** On\n- **IMPROVED FACIAL LIGHTING GEOMETRY:** On\n- **ANISOTROPY:** 16\n- **LOCAL SHADOW MESH QUALITY:** High\n- **LOCAL SHADOW QUALITY:** Medium\n- **CASCADED SHADOWS RANGE:** Medium\n- **CASCADED SHADOWS RESOLUTION:** Medium\n- **DISTANT SHADOWS RESOLUTION:** High\n- **VOLUMETRIC FOG RESOLUTION:** Low\n- **VOLUMETRIC CLOUD QUALITY:** Medium\n- **MAX DYNAMIC DECALS:** High\n- **SCREEN SPACE REFLECTIONS QUALITY:** High\n- **SUBSURFACE SCATTERING QUALITY:** High\n- **AMBIENT OCCLUSION:** Medium\n- **COLOR PRECISION:** High\n- **MIRROR QUALITY:** High\n- **LEVEL OF DETAIL (LOD):** High"
+   }
+  },
+  {
+   "html_url": "https://github.com/DeckSettings/game-reports-steamos/issues/611",
+   "updated_at": "2026-10-31T01:51:00Z",
+   "data": {
+    "device": "Valve Steam Deck OLED",
+    "target_framerate": "<30 FPS",
+    "frame_limit": 30,
+    "tdp_limit": null,
+    "game_display_settings": "- **МОНИТОР:** 1\n- **ВЕРТИКАЛЬНАЯ СИНХРОНИЗАЦИЯ:** 30\n- **МАКСИМУМ КАДРОВ В СЕКУНДУ:** Off\n- **ОКОННЫЙ РЕЖИМ:** Полный экран\n- **РАЗРЕШЕНИЕ:** 1280x800\n- **РЕЖИМ HDR:** Нет\n- **НИЗКАЯ ЗАДЕРЖКА NVIDIA REFLEX:** On\n- **НИЗКАЯ ЗАДЕРЖКА INTEL XE:** On\n- **ЦЕЛЕВАЯ ЧАСТОТА КАДРОВ ПРИ НИЗКОЙ ЗАДЕРЖКЕ INTEL XE:** 0\n- **FSR ANTI-LAG 2:** Off\n- **ТРЕХМЕРНЫЙ РЕЖИМ:** Off",
+    "game_graphics_settings": "- **БЫСТРАЯ НАСТРОЙКА КАЧЕСТВА:** Иное\n- **МАСШТАБИРОВАНИЕ РАЗРЕШЕНИЯ:** AMD FidelityFX Super Resolution 2.1\n- **AMD FIDELITYFX SUPER RESOLUTION 2.1:** Качество\n- **AMD FSR 2.1 IMAGE SHARPENING:** 0.50\n- **СОЗДАНИЕ КАДРОВ:** Off\n- **ТРАССИРОВКА ЛУЧЕЙ:** Off\n- **ТРАССИРОВКА ПУТИ:** Off\n- **ТРАССИРОВКА ПУТИ В ФОТОРЕЖИМЕ:** Off\n- **ДИАПАЗОН КАСКАДНЫХ КАРТ ТЕНЕЙ:** Среднее\n- **РАЗРЕШЕНИЕ КАСКАДНЫХ КАРТ ТЕНЕЙ:** Среднее\n- **РАЗРЕШЕНИЕ ДАЛЬНИХ ТЕНЕЙ:** Высокое\n- **РАЗРЕШЕНИЕ ОБЪЁМНОГО ТУМАНА:** Низкое\n- **КАЧЕСТВО ОБЪЁМНЫХ ОБЛАКОВ:** Среднее\n- **КОЛИЧЕСТВО ДИНАМИЧЕСКИХ ДЕКАЛЕЙ:** Высокое\n- **КАЧЕСТВО ОТРАЖЕНИЙ:** Высокое\n- **КАЧЕСТВО ПОДПОВЕРХНОСТНОГО РАССЕИВАНИЯ:** Высокое\n- **РАССЕЯННОЕ ЗАТЕНЕНИЕ:** Среднее\n- **ТОЧНОСТЬ ЦВЕТОПЕРЕДАЧИ:** Высокое\n- **КАЧЕСТВО ОТРАЖЕНИЙ:** Высокое\n- **УРОВЕНЬ ДЕТАЛИЗАЦИИ:** Среднее"
+   }
+  }
+ ]
+}

@@ -12,6 +12,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
+from .vocab import CANONICAL_GAME_SETTINGS
+
 # --------------------------------------------------------------------------
 # safety classification
 # --------------------------------------------------------------------------
@@ -46,11 +48,40 @@ def is_auto_applicable(safety: str) -> bool:
 
 
 # --------------------------------------------------------------------------
+# settings configuration & inspection states
+# --------------------------------------------------------------------------
+
+PROFILE_AVAILABLE = "PROFILE_AVAILABLE"
+CONFIG_NOT_FOUND = "CONFIG_NOT_FOUND"
+CONFIG_UNSUPPORTED = "CONFIG_UNSUPPORTED"
+CONFIG_INSPECTED = "CONFIG_INSPECTED"
+CHANGES_AVAILABLE = "CHANGES_AVAILABLE"
+PREPARATION_COMPLETE = "PREPARATION_COMPLETE"
+NO_PROFILE = "NO_PROFILE"
+SETTINGS_NOT_CHECKED = "NOT_CHECKED"
+
+SETTINGS_STATES = (
+    PROFILE_AVAILABLE,
+    CONFIG_NOT_FOUND,
+    CONFIG_UNSUPPORTED,
+    CONFIG_INSPECTED,
+    CHANGES_AVAILABLE,
+    PREPARATION_COMPLETE,
+    NO_PROFILE,
+    SETTINGS_NOT_CHECKED,
+)
+
+
+# --------------------------------------------------------------------------
 # devices
 # --------------------------------------------------------------------------
 
+#: Device classes. A class is a model *and* its APU: the 2023 ROG Ally was sold
+#: with two different chips under one model code (RC71L), so ``rog_ally`` means
+#: the Ryzen Z1 Extreme version and ``rog_ally_z1`` the Ryzen Z1 version.
 DEVICE_ROG_ALLY_X = "rog_ally_x"
 DEVICE_ROG_ALLY = "rog_ally"
+DEVICE_ROG_ALLY_Z1 = "rog_ally_z1"
 DEVICE_ROG_XBOX_ALLY = "rog_xbox_ally"
 DEVICE_ROG_XBOX_ALLY_X = "rog_xbox_ally_x"
 DEVICE_STEAM_DECK = "steam_deck"
@@ -58,12 +89,32 @@ DEVICE_LEGION_GO = "legion_go"
 DEVICE_UNKNOWN = "unknown"
 
 KNOWN_DEVICES = (
-    DEVICE_ROG_ALLY_X, DEVICE_ROG_ALLY, DEVICE_ROG_XBOX_ALLY,
+    DEVICE_ROG_ALLY_X, DEVICE_ROG_ALLY, DEVICE_ROG_ALLY_Z1, DEVICE_ROG_XBOX_ALLY,
     DEVICE_ROG_XBOX_ALLY_X, DEVICE_STEAM_DECK, DEVICE_LEGION_GO,
 )
 
-#: The device this build targets. A profile for any other device is never
-#: applied automatically, however similar the hardware looks.
+#: What each class is called on screen.
+DEVICE_NAMES = {
+    DEVICE_ROG_ALLY: "ROG Ally (Ryzen Z1 Extreme)",
+    DEVICE_ROG_ALLY_Z1: "ROG Ally (Ryzen Z1)",
+    DEVICE_ROG_ALLY_X: "ROG Ally X",
+    DEVICE_ROG_XBOX_ALLY: "ROG Xbox Ally",
+    DEVICE_ROG_XBOX_ALLY_X: "ROG Xbox Ally X",
+    DEVICE_STEAM_DECK: "Steam Deck",
+    DEVICE_LEGION_GO: "Legion Go",
+    DEVICE_UNKNOWN: "an unrecognised device",
+}
+
+
+def device_name(device: str) -> str:
+    """The on-screen name of a device class; the raw value if unknown."""
+    return DEVICE_NAMES.get(str(device or ""), str(device or "") or DEVICE_NAMES[DEVICE_UNKNOWN])
+
+
+#: The device this project was first built around. It is **not** the device
+#: GameReady runs on: that is detected (see :mod:`travelready.device`) and
+#: decisions use the detected or user-confirmed class. This constant survives
+#: only as the default for a blank profile template.
 TARGET_DEVICE = DEVICE_ROG_ALLY_X
 
 
@@ -75,14 +126,9 @@ CATEGORY_GAME = "game"
 CATEGORY_DEVICE = "device"
 
 #: Game settings TravelReady understands well enough to consider automating.
-#: A setting not named here can never be SAFE, whatever file it lives in.
-KNOWN_GAME_SETTINGS = (
-    "resolution", "resolution_width", "resolution_height", "display_mode",
-    "graphics_quality", "texture_quality", "shadow_quality", "effects_quality",
-    "anti_aliasing", "upscaling_mode", "fsr_mode", "fsr_sharpness",
-    "frame_rate_limit", "vsync", "view_distance", "post_processing",
-    "motion_blur", "ambient_occlusion", "reflection_quality",
-)
+#: Derived directly from :data:`travelready.optimiser.vocab.CANONICAL_GAME_SETTINGS`
+#: so there is a single source of truth.
+KNOWN_GAME_SETTINGS = tuple(CANONICAL_GAME_SETTINGS.keys())
 
 #: Device-wide settings. MANUAL in this release — TravelReady does not change
 #: TDP, fan curves, VRAM allocation, Armoury Crate, Adrenalin or Windows power
@@ -160,6 +206,18 @@ class GameProfile:
     hardware_assumptions: str = ""
     exceptions: List[str] = field(default_factory=list)
     config_hint: str = ""
+    #: The device classes the evidence behind this profile came from. Empty
+    #: means "the device named in ``device``", which is how a hand-recorded
+    #: profile states it. A source post that says it was tested on two models
+    #: lists both; this never widens to models the source did not name.
+    evidenced_on: List[str] = field(default_factory=list)
+
+    @property
+    def evidence_devices(self) -> List[str]:
+        """The device classes this profile's evidence actually covers."""
+        if self.evidenced_on:
+            return list(self.evidenced_on)
+        return [self.device] if self.device else []
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -178,7 +236,7 @@ class GameProfile:
         parts = [self.source]
         if self.source_date:
             parts.append(self.source_date)
-        return f"{' — '.join(parts)} ({self.source_url})"
+        return f"{' - '.join(parts)} ({self.source_url})"
 
 
 @dataclass
@@ -234,8 +292,17 @@ class ChangePlan:
     #: Carries the match confidence and the profile-selection reasoning so the
     #: UI can show both. ``None`` for a locally imported profile.
     resolution: object = None
+    #: The device this plan was built for, and how well the profile's evidence
+    #: matches it (a :class:`travelready.optimiser.evidence.DeviceMatch`).
+    target_device: str = ""
+    device_match: object = None
     generated_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
+    #: G4 three-mode RecommendationSet, kept separate from ROG Ally Life ``resolution``.
+    recommendation_set: Optional[object] = None
+    #: ``recommended`` values are already spelled as the file spells them, so no
+    #: schema may translate them again.
+    file_values: bool = False
 
     def by_safety(self, safety: str) -> List[ProposedChange]:
         return [c for c in self.changes if c.safety == safety]
@@ -268,14 +335,33 @@ class ChangePlan:
         """Only SAFE, changed settings — the set an Apply may ever touch."""
         return [c for c in self.changes if c.auto_applicable]
 
+    @property
+    def config_state(self) -> str:
+        """Derived configuration readiness state of this plan."""
+        if self.profile is None and self.recommendation_set is None:
+            return NO_PROFILE
+        if not self.config_files:
+            if getattr(self, "_config_not_found", False):
+                return CONFIG_NOT_FOUND
+            return CONFIG_UNSUPPORTED
+        if self.applicable():
+            return CHANGES_AVAILABLE
+        if self.already_correct and not self.applicable():
+            return PREPARATION_COMPLETE
+        return CONFIG_INSPECTED
+
     def to_dict(self) -> dict:
         return {
             "game_name": self.game_name,
             "generated_at": self.generated_at,
+            "config_state": self.config_state,
             "profile": self.profile.to_dict() if self.profile else None,
             "changes": [c.to_dict() for c in self.changes],
             "config_files": list(self.config_files),
             "warnings": list(self.warnings),
+            "target_device": self.target_device,
+            "evidence": (self.device_match.to_dict()
+                         if hasattr(self.device_match, "to_dict") else None),
             "match": (
                 {
                     "matched_title": self.resolution.match.matched_title,
@@ -293,4 +379,9 @@ class ChangePlan:
                 }
                 if getattr(getattr(self.resolution, "selection", None), "profile", None)
                 else None),
+            "recommendation_set": (
+                self.recommendation_set.to_dict()
+                if callable(getattr(self.recommendation_set, "to_dict", None))
+                else None
+            ),
         }

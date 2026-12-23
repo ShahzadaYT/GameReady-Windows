@@ -305,6 +305,17 @@ def test_the_real_library_loads_into_the_model():
     entries, _ = _load_fixture()
     state = AppState(environment=offline_environment())
     state.set_entries(entries)
-    assert len(state.identities) > 100
+    assert len(state.identities) == 89        # Lossless Scaling is not a game
     assert state.non_games, "launcher software must still be separated out"
     assert state.summary()
+
+
+def test_a_scan_looks_for_game_files_again(state, monkeypatch):
+    """A game installed since the last scan must be recognised by the next."""
+    from travelready import classification
+
+    calls = []
+    monkeypatch.setattr(classification, "clear_evidence_cache",
+                        lambda: calls.append(1))
+    state.scan_completed([entry("Hades")], ScanResult(found=1))
+    assert calls == [1]

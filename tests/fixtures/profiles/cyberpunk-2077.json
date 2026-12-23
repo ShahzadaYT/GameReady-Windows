@@ -1,0 +1,31 @@
+{
+  "schema_version": "1",
+  "game_name": "Cyberpunk 2077",
+  "device": "rog_ally_x",
+  "source": "ROG Ally Life",
+  "source_url": "https://rogallylife.com/2023/07/12/cyberpunk-2077-rog-ally-settings/",
+  "source_date": "2024-07-22",
+  "recommendations": [
+    {
+      "key": "resolution",
+      "value": "1920x1080"
+    },
+    {
+      "key": "graphics_quality",
+      "value": "Medium"
+    },
+    {
+      "key": "fsr_mode",
+      "value": "Quality"
+    },
+    {
+      "key": "frame_rate_limit",
+      "value": "60"
+    },
+    {
+      "key": "tdp_watts",
+      "value": "25",
+      "category": "device"
+    }
+  ]
+}

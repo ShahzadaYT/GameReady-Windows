@@ -16,11 +16,13 @@ on other Windows 10 and 11 PCs too.
 
 ## Download
 
-**[Download TravelReady.exe (0.6.0 beta 1)](https://github.com/ShahzadaYT/GameReady-Windows/releases/download/v0.6.0-beta.1/TravelReady.exe)**
-· [release notes and checksum](https://github.com/ShahzadaYT/GameReady-Windows/releases/tag/v0.6.0-beta.1)
+**[Download TravelReady (0.6.0 beta 2, zip)](https://github.com/ShahzadaYT/GameReady-Windows/releases/download/v0.6.0-beta.2/TravelReady-windows-x64.zip)**
+· [release notes and checksum](https://github.com/ShahzadaYT/GameReady-Windows/releases/tag/v0.6.0-beta.2)
 
-It is one portable program for 64-bit Windows 10 or 11. There is nothing to
-install: put it in any folder and open it.
+It is a portable program for 64-bit Windows 10 or 11. There is nothing to
+install: right-click the zip, choose **Extract All**, then open
+`TravelReady.exe` in the extracted folder. Keep the `_internal` folder next to
+it.
 
 > **This is a beta.** It has not been tested on a handheld or with real games
 > yet. The current stable version is
@@ -35,7 +37,7 @@ download it from this page or this project's
 the file, compare its SHA-256 with the one in the release notes:
 
 ```powershell
-Get-FileHash .\TravelReady.exe -Algorithm SHA256
+Get-FileHash .\TravelReady-windows-x64.zip -Algorithm SHA256
 ```
 
 ## What it does
@@ -103,7 +105,7 @@ such. It does not change your device's power mode.
 - It leaves store apps and anti-cheat programs running and untouched.
 
 More detail:
-[docs/SAFETY.md](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.6.0-beta.1/docs/SAFETY.md).
+[docs/SAFETY.md](docs/SAFETY.md).
 
 ## If something goes wrong
 
@@ -117,18 +119,17 @@ More detail:
   it, but it lists your games and folders, so read it first.
 
 Everything TravelReady saves is in `%LOCALAPPDATA%\TravelReady`. To remove the
-app, delete `TravelReady.exe` and that folder.
+app, delete the folder you extracted and that folder.
 
 **Want to help test the beta?** Follow the
-[test steps](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.6.0-beta.1/docs/DEVICE_TEST.md).
+[test steps](docs/DEVICE_TEST.md).
 
 ## For developers
 
-The new version is not on the `main` branch yet; `main` still holds 0.4.0. To
-run 0.6.0 from source you need Python 3.11 or later:
+To run from source you need Python 3.11 or later:
 
 ```
-git clone --branch v0.6.0-beta.1 https://github.com/ShahzadaYT/GameReady-Windows
+git clone https://github.com/ShahzadaYT/GameReady-Windows
 cd GameReady-Windows
 python run.py              # the window
 python run.py --help       # the command line
@@ -142,5 +143,5 @@ python -m pytest
 pyinstaller travelready.spec
 ```
 
-See [docs/ARCHITECTURE.md](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.6.0-beta.1/docs/ARCHITECTURE.md)
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 for how the code is laid out. Released under the [MIT licence](LICENSE).
