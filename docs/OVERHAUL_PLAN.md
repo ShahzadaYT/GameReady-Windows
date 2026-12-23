@@ -18,6 +18,9 @@ edits a game that has anti-cheat.
 | Does the app change the handheld's power mode? | **Yes**: the maker's own modes only, before launch, restored after. No custom watts, no change during play. |
 | No tested settings for a game? | **Apply a safe estimate** where the file can be edited safely, labelled "Estimate", with undo. Otherwise show what to change in the game's menu. |
 | How is "the game started" decided? | **Fully automatic.** No question to the user. |
+| How is it used? | **One press the night before a trip**, about 100 games, every store, nobody watching. |
+| Xbox's own game profiles | **Leave settings and power alone** for a game Xbox already manages. Starting and closing it must still work. |
+| Which games get settings first? | **Games from the other stores** (Steam, Epic, EA, Ubisoft, Battle.net, GOG). |
 | Test device | ROG Xbox Ally / Ally X (which of the two is still to be confirmed). |
 
 ---
@@ -62,6 +65,10 @@ the tests check the parts, not whether a game ends up with better settings.
 | E1 | **Xbox games are watched under the wrong name.** The package manifest names `GameLaunchHelper.exe`, Microsoft's starter, and the app stores that as the game. The app also (rightly) ignores that program, so only the folder match is left. If Windows reports the game under `WindowsApps`, or gives no path, the game is never seen and never closed. The real name is in `MicrosoftGame.config` (`ExecutableList`), which only `artwork.py` reads. | Ran: simulated launches; the library and game manifest on this PC. Which path Windows reports for a real game: not checked |
 | E2 | v0.4.0 then starts the next game on top. The redesign stops the whole queue instead: safer, but the run is not finished. | Ran: same simulation on both versions |
 | E3 | "Started" means a process existed for 10 seconds. The app never checks for a window. | Read: `launch_tester.py` |
+
+| E4 | An overnight run dies when the PC sleeps: nothing keeps Windows awake. This PC sleeps after 2 hours on mains, 3 minutes on battery. | Read: no keep-awake call in `src`; `powercfg` on this PC |
+| E5 | One game that will not close ends the whole run, so the rest are never checked. Games run in list order, not safest first. | Read: `prepare_run.py::run_preparation` |
+| E6 | Ubisoft, Battle.net and some EA games are started by running the *largest* `.exe` in their folder. That is a guess at the right program. | Read: `discovery.py::_registry_launcher_discoverer`, `largest_game_exe` |
 
 **Goals 2 and 3, best settings**
 
@@ -212,14 +219,49 @@ One game at a time, each step finished before the next:
 6. **Confirm it is gone**, including late-starting processes. Only then go on.
 
 If a launcher window is waiting (sign-in, update, EULA), or no game window appears,
-the status is `Needs you`. Go on only if nothing is left running; otherwise pause
-and name the game to close. Run protected games last, so one that won't close
-cannot block the rest.
+the status is `Needs you`. Go on only if nothing is left running. Otherwise keep
+asking the game to close, name it on screen, and carry on by itself once it is gone.
 
 **Known limit of "fully automatic":** Windows can show that a window is open and
 responding, not that it is the main menu. A game stuck on its own sign-in screen
 can pass. The offline rehearsal is what catches that, so the app says "started",
 never "reached the menu".
+
+### Overnight run: "Get ready to travel"
+
+One press, about 100 games, nobody watching. With 90 s per first launch plus
+loading and closing, allow roughly 4 to 5 hours for 100 games. This is an
+estimate; show the real time left from the games already done.
+
+**Before starting**, while the user is still there (about a minute):
+- Internet works, the charger is connected, and Windows has no restart waiting.
+- Xbox offline permission is on.
+- Start one game per store. A sign-in or update window shows up now, not at 3 a.m.
+
+**During the run**
+- Keep Windows awake (`SetThreadExecutionState`) and always release it at the end.
+- Order: games known to close cleanly, then other unprotected games, then protected
+  or unknown ones last. A game that will not close can then hold up only the few after it.
+- Each game has a time limit. A failure is recorded and the run moves on.
+- If two games in a row from one store stop at its sign-in window, skip the rest of
+  that store as `Needs you: sign in to EA` instead of failing each one.
+- Internet lost: wait and retry for 15 minutes, then stop. Never record a pass.
+- Save after every game. After a crash or restart, offer to continue.
+
+**In the morning**, one screen: how many are ready, then only what needs the user,
+grouped by cause ("Sign in to EA: 6 games") with a button to retry just those.
+
+**Stores**
+
+| Store | Start through | Note |
+|---|---|---|
+| Steam, Epic | Store link | Works this way today |
+| Xbox | Windows app ID | Real program from `MicrosoftGame.config` |
+| EA, Ubisoft, Battle.net | The store's own link where one is confirmed on a real install, else the program | Confirm that starting the program directly also signs in through the store |
+| GOG | Program named in the game's own manifest | No sign-in needed |
+
+Battle.net games mostly need the internet to play. Check that they start, but show
+`Needs internet`, never `Ready`, unless the offline rehearsal passes.
 
 ### One button: Low power, Balanced, High performance
 
@@ -242,7 +284,9 @@ into more frames instead of longer battery.
 - Save the old mode to disk before switching. Restore it when the game exits, and
   at next start if the app was closed or crashed.
 - Never switch while a game is running.
-- If an Xbox Default Game Profile is active for the game, leave power alone.
+- If Xbox already manages the game with a Default Game Profile, leave its settings
+  and power alone. If that cannot be detected, leave Xbox-app games alone on ROG
+  Xbox Ally devices and say why.
 - Only games started from the hub get this. Say so in the app.
 
 **Battery time.** Show hours only from the user's own play sessions on battery
@@ -373,12 +417,12 @@ settings; measured FPS.
 **Gate:** tests prove a Fortnite-style config is refused through `apply_plan` directly, a game with an `EasyAntiCheat` folder but no list entry is refused, and an unreadable folder is refused.
 
 ### Phase 2. Launch cycle
-- Build "Launch cycle" above. Fixes E1–E3 and A2. Keep the PID identity checks and
+- Build "Launch cycle" and "Overnight run" above. Fixes E1–E6 and A2. Keep the PID identity checks and
   the refusal to touch protected processes.
 - First check on this PC: which path and package family Windows reports for the
   installed Xbox game. The user starts the game; the code only reads the process list.
 
-**Gate:** tests cover a stored `GameLaunchHelper.exe` being repaired, a game reported under `WindowsApps`, an unreadable path, a sign-in window, a window that hangs, a game that ignores the close request, and the next game never starting while one is running. Then, on the user's device, three real games including one Xbox game run in a row and all close.
+**Gate:** tests cover a stored `GameLaunchHelper.exe` being repaired, a game reported under `WindowsApps`, an unreadable path, a sign-in window, a window that hangs, a game that ignores the close request, the next game never starting while one is running, a simulated 100-game run with failures in the middle that still reaches the end, a store that is signed out, internet lost mid-run, resume after a crash, and keep-awake released on every exit path. Then, on the user's device: one real game from each installed store in a row, all closed; after that, one full overnight run.
 
 ### Phase 3. Offline engine
 - Build "Offline engine" above. One rules table per launcher, each with its source URL.
@@ -391,7 +435,7 @@ settings; measured FPS.
 - Replace KB, schemas and recommender with per-game JSON, the three modes and the three-step choice. Keep `configio.py` and `transaction.py`.
 - Fix the Deck Verified parser using a saved real response as the fixture (B3). Fix B4, B5, B8. Remove the uncited profiles (B6).
 - Add `travelready catalog check`: validates every game file.
-- Ship **10 games**. Choose from the user's library: no anti-cheat, real reports, a
+- Ship **10 games**, from stores other than Xbox. Choose from the user's library: no anti-cheat, real reports, a
   config file present on this PC (B7). For each, change one setting in the game's
   own menu, compare the file before and after, and record the key. The user does
   the in-game part.
