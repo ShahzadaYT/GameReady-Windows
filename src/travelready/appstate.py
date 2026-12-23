@@ -147,11 +147,10 @@ class AppState:
     """
 
     def __init__(self, *, environment: Optional[Environment] = None,
-                 resolver=None, stale_days: int = readiness.DEFAULT_STALE_DAYS) -> None:
+                 resolver=None) -> None:
         self.bus = EventBus()
         self.environment = environment
         self.resolver = resolver
-        self.stale_days = stale_days
 
         self._entries: List[GameEntry] = []
         self._identities: Optional[List[GameIdentity]] = None

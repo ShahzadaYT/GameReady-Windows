@@ -89,4 +89,5 @@ def _no_network_in_launch_runs(monkeypatch):
     from travelready import environment
 
     monkeypatch.setattr(environment, "internet_ok", lambda: True)
+    monkeypatch.setattr(environment, "network_answers", lambda: True)
     monkeypatch.setattr(environment, "keep_awake", lambda on: None)

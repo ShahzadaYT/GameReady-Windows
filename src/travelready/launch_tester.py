@@ -247,6 +247,8 @@ class TestResult:
     window_seen: bool = False
     #: "asked", "forced", "still open" or "" when there was nothing to close.
     close_method: str = ""
+    #: "online" or "offline" once the run loop saw that hold throughout, else "".
+    network: str = ""
     started_at: str = field(default_factory=_now_iso)
     finished_at: str = ""
 
@@ -1248,13 +1250,28 @@ def one_per_store(entries: Sequence[GameEntry]) -> List[GameEntry]:
 
 def record(entry: GameEntry, result: TestResult) -> None:
     """Keep what a launch check learned on the library entry."""
-    entry.last_result = result.status
-    if result.status == STATUS_PASS:
-        entry.last_ready = result.finished_at
     if result.corrected_process and not entry.expected_process:
         entry.expected_process = result.corrected_process
     if result.close_method in ("asked", "forced", "still open"):
         entry.last_close = result.close_method
+    passed = result.status == STATUS_PASS
+    if result.network == "offline" and not passed:
+        # A rehearsal that fails says nothing against the online launch.
+        if result.status in (STATUS_FAIL, STATUS_TIMEOUT, STATUS_NEEDS_YOU):
+            entry.offline_failed_at = result.finished_at
+            entry.offline_verified_at = ""
+        return
+    entry.last_result = result.status
+    if not passed:
+        return
+    entry.last_ready = result.finished_at
+    if result.network == "online":
+        entry.online_launch_at = result.finished_at
+    elif result.network == "offline":
+        entry.offline_verified_at = result.finished_at
+        entry.offline_failed_at = ""
+    if result.network:
+        entry.windows_build = environment.windows_build()
 
 
 def _append_log(lines: Sequence[str]) -> None:
@@ -1287,12 +1304,14 @@ def run_sequential_queue(
     on_skip: Optional[Callable[[GameEntry, str], None]] = None,
     runner: Optional[Callable[[GameEntry], Optional[TestResult]]] = None,
     wait_for: Sequence[GameEntry] = (),
+    offline: bool = False,
 ) -> SequentialQueueState:
     """Run ``entries`` one at a time, safest first. Every launch check uses this.
 
     The next game is never started while an earlier one is running: a game
     that will not close is named and asked again until it is gone. ``wait_for``
     are games a crashed run may have left open; they are only waited for.
+    ``offline`` is the rehearsal: the network must be off throughout.
 
     Halts if ``stop_event`` is set, the process table is incomplete, another
     session is active, or there is no internet for :data:`INTERNET_WAIT`.
@@ -1413,7 +1432,12 @@ def run_sequential_queue(
             state.pending = [e.name for e in queue[index + 1:]]
             state.phase = "launching"
             notify()
-            if not online():
+            if offline:
+                if environment.network_answers():
+                    halt("This device is still connected. Turn on airplane mode, "
+                         "then start the rehearsal again.")
+                    return
+            elif not online():
                 if not stopped():
                     halt("There is no internet connection, so nothing was started."
                          if len(queue) == 1 else
@@ -1428,7 +1452,13 @@ def run_sequential_queue(
                 watches.append((*watch, True))
             _append_log(getattr(result, "notes", None) or [])
             # A launch that lost the internet proves nothing: run it again.
-            if result is not None and not stopped() and not environment.internet_ok():
+            if offline and result is not None and not stopped():
+                if environment.network_answers():
+                    halt(f"The network came back while '{entry.name}' was "
+                         f"starting, so it was not recorded.")
+                    return
+                result.network = "offline"
+            elif result is not None and not stopped() and not environment.internet_ok():
                 drops += 1
                 if drops <= 3:
                     say(f"The internet dropped while '{entry.name}' was starting.")
@@ -1440,6 +1470,8 @@ def run_sequential_queue(
                              + f". '{entry.name}' was not recorded.")
                     return
                 result.status, result.cause = STATUS_NEEDS_YOU, "The internet kept dropping"
+            elif result is not None and not stopped():
+                result.network = "online"
             drops = 0
             state.completed.append((entry, result))
             if on_result:

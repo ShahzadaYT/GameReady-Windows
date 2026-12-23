@@ -128,6 +128,13 @@ take its number. A child counts only if it started after its parent. Every
 target's identity is checked again immediately before it is closed, and a PID
 that now belongs to another program is reported and left alone.
 
+## The offline rehearsal
+
+TravelReady never turns the network off. It opens Windows' airplane mode page
+(`ms-settings:network-airplanemode`) and refuses to start while anything still
+answers. The rehearsal uses the same launch and close cycle as Prepare, with the
+same anti-cheat, protected-process and store-app rules.
+
 ## Launch targets are data, not commands
 
 A launch target (`steam://…`, `link2ea://…`, `shell:AppsFolder\<AppID>`, a

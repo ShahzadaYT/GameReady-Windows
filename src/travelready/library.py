@@ -145,6 +145,16 @@ class GameEntry:
     category_override: str = ""
     #: How the last launch check closed it: "asked", "forced" or "".
     last_close: str = ""
+    # --- offline proof (offline.py) ---------------------------------------
+    #: Last start with the internet confirmed up, before and after.
+    online_launch_at: str = ""
+    #: Last rehearsal with the internet off: passed, or failed.
+    offline_verified_at: str = ""
+    offline_failed_at: str = ""
+    #: Windows build of the last pass.
+    windows_build: str = ""
+    #: Xbox only: "owned" gives the one-year window; anything else 30 days.
+    ownership: str = ""
 
     def __post_init__(self) -> None:
         self.launcher = normalize_launcher(self.launcher or self.source)
@@ -383,6 +393,10 @@ def _absorb(keep: GameEntry, other: GameEntry) -> None:
         keep.category_override = other.category_override
     if not keep.last_result and other.last_result:
         keep.last_result, keep.last_ready = other.last_result, other.last_ready
+    for fieldname in ("online_launch_at", "offline_verified_at",
+                      "offline_failed_at", "windows_build", "ownership"):
+        if not getattr(keep, fieldname) and getattr(other, fieldname):
+            setattr(keep, fieldname, getattr(other, fieldname))
     if keep.mode == "manual" and keep.process_names():
         keep.mode, keep.verification = "standard", VERIFY_AUTO
 

@@ -283,46 +283,48 @@ def test_xbox_adapter_invalidate_cache_triggers_new_query():
 # P1.3 — Unified Readiness Semantics
 # ============================================================================
 
-def test_readiness_state_of_unsupported_launcher():
-    # Battle.net has CAP_NONE for prepare_for_offline
+def test_battlenet_is_not_ready_without_a_rehearsal():
+    # Battle.net needs the internet until a rehearsal says otherwise
     entry = GameEntry(name="Overwatch", launcher="battlenet", last_result="PASS",
-                      last_ready=NOW.isoformat())
+                      online_launch_at=NOW.isoformat())
 
-    state = R.state_of(entry, now=NOW)
-    assert state == R.STATE_UNSUPPORTED
+    state = R.state_of(entry)
+    assert state == R.STATE_STALE
 
 
 def test_readiness_state_of_unsupported_verification():
     entry = GameEntry(name="OnlineGame", launcher="steam", last_result="PASS",
-                      last_ready=NOW.isoformat())
+                      online_launch_at=NOW.isoformat())
     entry.offline_support = "unsupported"
 
-    state = R.state_of(entry, now=NOW)
+    state = R.state_of(entry)
     assert state == R.STATE_UNSUPPORTED
 
 
 def test_readiness_state_of_manual_verification():
     entry = GameEntry(name="ManualGame", launcher="steam", last_result="PASS",
-                      last_ready=NOW.isoformat(), verification="manual")
+                      online_launch_at=NOW.isoformat(), verification="manual")
 
-    state = R.state_of(entry, now=NOW)
+    state = R.state_of(entry)
     assert state == R.STATE_MANUAL
 
 
 def test_is_travel_ready_rejects_unsupported_entries():
     ready_entry = GameEntry(name="GOG Game", launcher="gog", last_result="PASS",
-                            last_ready=NOW.isoformat())
-    unsupported_entry = GameEntry(name="BNet Game", launcher="battlenet", last_result="PASS",
-                                  last_ready=NOW.isoformat())
+                            online_launch_at=NOW.isoformat())
+    unsupported_entry = GameEntry(name="Online Game", launcher="steam", last_result="PASS",
+                                  online_launch_at=NOW.isoformat())
+    unsupported_entry.offline_support = "unsupported"
 
-    assert R.is_travel_ready([ready_entry], now=NOW) is True
-    assert R.is_travel_ready([ready_entry, unsupported_entry], now=NOW) is False
+    assert R.is_travel_ready([ready_entry]) is True
+    assert R.is_travel_ready([ready_entry, unsupported_entry]) is False
 
 
 def test_prepare_targets_skips_unsupported_entries():
     ready_entry = GameEntry(name="Steam Game", launcher="steam", expected_process="steam_game.exe")
-    unsupported_entry = GameEntry(name="BNet Game", launcher="battlenet", expected_process="bnet_game.exe")
+    unsupported_entry = GameEntry(name="Online Game", launcher="steam", expected_process="bnet_game.exe")
+    unsupported_entry.offline_support = "unsupported"
 
-    targets, skipped = R.prepare_targets([ready_entry, unsupported_entry], now=NOW)
+    targets, skipped = R.prepare_targets([ready_entry, unsupported_entry])
     assert ready_entry in targets
     assert unsupported_entry in skipped

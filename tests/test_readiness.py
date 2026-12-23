@@ -17,29 +17,28 @@ def _entry(**kw):
 
 
 def test_untested_when_never_run():
-    assert R.state_of(_entry(), now=NOW) == R.STATE_UNTESTED
+    assert R.state_of(_entry()) == R.STATE_UNTESTED
 
 
-def test_ready_when_recently_passed():
-    entry = _entry(last_result="PASS",
-                   last_ready=(NOW - timedelta(days=2)).isoformat())
-    assert R.state_of(entry, now=NOW) == R.STATE_READY
+def test_ready_when_recently_launched_online():
+    entry = _entry(last_result="PASS", online_launch_at=NOW.isoformat())
+    assert R.state_of(entry) == R.STATE_READY
 
 
-def test_stale_when_the_pass_is_old():
-    entry = _entry(last_result="PASS",
-                   last_ready=(NOW - timedelta(days=30)).isoformat())
-    assert R.state_of(entry, stale_days=7, now=NOW) == R.STATE_STALE
+def test_stale_when_the_store_window_has_passed():
+    entry = _entry(launcher="ea", last_result="PASS",
+                   online_launch_at=(NOW - timedelta(days=40)).isoformat())
+    assert R.state_of(entry) == R.STATE_STALE
 
 
 @pytest.mark.parametrize("status", ["FAIL", "TIMEOUT", "NOT_FOUND", "ACCESS_DENIED"])
 def test_failures_need_attention(status):
-    assert R.state_of(_entry(last_result=status), now=NOW) == R.STATE_ATTENTION
+    assert R.state_of(_entry(last_result=status)) == R.STATE_ATTENTION
 
 
 @pytest.mark.parametrize("status", ["MANUAL", "UNKNOWN", "MANUAL_REQUIRED"])
 def test_manual_results_are_their_own_state(status):
-    assert R.state_of(_entry(last_result=status), now=NOW) == R.STATE_MANUAL
+    assert R.state_of(_entry(last_result=status)) == R.STATE_MANUAL
 
 
 @pytest.mark.parametrize("launcher,tab", [
@@ -63,17 +62,17 @@ def test_prepare_skips_only_what_cannot_be_closed():
     closable = _entry(name="Closable", expected_process="g.exe")
     unclosable = _entry(name="Blind", launch_method="uri",
                         launch_target="link2ea://launch/1")
-    targets, skipped = R.prepare_targets([closable, unclosable], now=NOW)
+    targets, skipped = R.prepare_targets([closable, unclosable])
     assert closable in targets
     assert unclosable in skipped
 
 
 def test_prepare_skips_games_that_are_already_ready():
     ready = _entry(name="Ready", expected_process="g.exe", last_result="PASS",
-                   last_ready=(NOW - timedelta(days=1)).isoformat())
-    targets, _ = R.prepare_targets([ready], now=NOW)
+                   online_launch_at=NOW.isoformat())
+    targets, _ = R.prepare_targets([ready])
     assert targets == []
-    targets, _ = R.prepare_targets([ready], reverify_ready=True, now=NOW)
+    targets, _ = R.prepare_targets([ready], reverify_ready=True)
     assert targets == [ready]
 
 
@@ -81,16 +80,16 @@ def test_prepare_does_not_exclude_by_launcher():
     """The regression: Xbox used to be filtered out of Prepare for Travel."""
     xbox = _entry(name="Xbox game", launcher="xbox", expected_process="g.exe",
                   launch_method="shell", launch_target="shell:AppsFolder\\P.G_x!App")
-    targets, skipped = R.prepare_targets([xbox], now=NOW)
+    targets, skipped = R.prepare_targets([xbox])
     assert xbox in targets and xbox not in skipped
 
 
 def test_travel_ready_requires_no_attention_and_nothing_untested():
-    ok = _entry(last_result="PASS", last_ready=NOW.isoformat())
+    ok = _entry(last_result="PASS", online_launch_at=NOW.isoformat())
     bad = _entry(name="B", last_result="FAIL")
-    assert R.is_travel_ready([ok], now=NOW)
-    assert not R.is_travel_ready([ok, bad], now=NOW)
-    assert not R.is_travel_ready([ok, _entry(name="C")], now=NOW)
+    assert R.is_travel_ready([ok])
+    assert not R.is_travel_ready([ok, bad])
+    assert not R.is_travel_ready([ok, _entry(name="C")])
 
 
 def test_xbox_manual_note_is_about_the_entry_not_the_platform():

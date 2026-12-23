@@ -37,6 +37,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, List, Optional, Sequence
 
+from . import offline
 from .environment import (
     LAUNCHER_REQUIRED, LIVE_GAME_REQUIRED, LIVE_NETWORK_REQUIRED, PURE_LOGIC,
     WINDOWS_REQUIRED, Environment,
@@ -325,40 +326,21 @@ def _authentication_check(installation: Installation, env: Environment) -> Check
 
 
 def _first_launch_check(installation: Installation) -> Check:
-    """Has this game been started successfully while online?
-
-    This is the check that most nearly answers the real question: a launcher
-    caches entitlements at first launch, and a title that has never been run
-    online is the one most likely to fail on a plane.
-    """
-    from .launch_tester import STATUS_PASS
-    from .readiness import readiness_age_days
-
+    """What is proven about starting this game offline? See :mod:`.offline`."""
     entry = installation.entry
-    result = (entry.last_result or "").strip().upper()
-    if not result:
-        return Check("first_launch", "Launched successfully while online", FAIL,
-                     "this game has never been verified by TravelReady",
-                     LIVE_GAME_REQUIRED,
-                     fix="Run Prepare for Travel so TravelReady can start it once "
-                         "while you are online.")
-    if result != STATUS_PASS:
-        if result in ("MANUAL", "MANUAL_REQUIRED", "UNKNOWN"):
-            return Check("first_launch", "Launched successfully while online", WARN,
-                         f"last result was {result}: you confirmed it rather than "
-                         f"TravelReady verifying it", LIVE_GAME_REQUIRED)
-        return Check("first_launch", "Launched successfully while online", FAIL,
-                     f"last attempt ended in {result}", LIVE_GAME_REQUIRED,
-                     evidence=entry.last_result,
-                     fix="Run Prepare for Travel again and read the diagnostics.")
-    days = readiness_age_days(entry)
-    if days is not None and days > 30:
-        return Check("first_launch", "Launched successfully while online", WARN,
-                     f"last verified {int(days)} days ago; launcher licences can "
-                     f"lapse", LIVE_GAME_REQUIRED,
-                     fix="Re-verify before you travel.")
-    return Check("first_launch", "Launched successfully while online", PASS,
-                 "", LIVE_GAME_REQUIRED, evidence=entry.last_ready)
+    status = offline.evaluate(entry)
+    if status.status in (offline.PROVEN, offline.LAUNCHED):
+        outcome, label, fix = PASS, status.status, ""
+    else:
+        label = "Offline readiness"
+        unfinished = status.status == offline.EXPIRES or (
+            status.status == offline.NEEDS_YOU
+            and (entry.last_result or "").upper() in ("PASS", "MANUAL",
+                                                      "MANUAL_REQUIRED", "UNKNOWN"))
+        outcome = WARN if unfinished else FAIL
+        fix = offline.rule_for(entry.launcher).steps
+    return Check("first_launch", label, outcome, status.reason,
+                 LIVE_GAME_REQUIRED, evidence=status.status, fix=fix)
 
 
 def _offline_support_check(installation: Installation) -> Check:
@@ -503,7 +485,8 @@ def _derive_state(report: PreparationReport, installation: Optional[Installation
         return READY_TO_LAUNCH
     if report.failures:
         return ACTION_REQUIRED_STATE
-    if outcome("first_launch") == PASS and not report.warnings:
+    first = report.check("first_launch")
+    if first is not None and first.evidence == offline.PROVEN and not report.warnings:
         return OFFLINE_READY
     if outcome("first_launch") in (PASS, WARN):
         return PREPARED

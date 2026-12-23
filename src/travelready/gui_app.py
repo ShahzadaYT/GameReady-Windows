@@ -23,13 +23,13 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import (
     __version__, appstate, artwork, classification, device as device_mod,
     discovery, doctor as doctor_mod, environment, hardware, history,
     identity as identity_mod, launch_tester as lt, launchers, preferences,
-    preparation, prepare_run, readiness, tasks,
+    offline, preparation, prepare_run, readiness, tasks,
 )
 from . import apppaths
 from . import vault_widgets
@@ -157,7 +157,6 @@ def enable_dpi_awareness() -> bool:
 class Settings:
     """User preferences, persisted next to the library."""
 
-    stale_days: int = readiness.DEFAULT_STALE_DAYS
     smoke_duration: float = lt.SMOKE_DEFAULT_DURATION
     reverify_ready: bool = False
     cleanup_after_test: bool = True
@@ -259,8 +258,7 @@ class TravelReadyGUI:
                 problems=["not probed: not running on Windows"]))
         self.state = appstate.AppState(
             environment=env,
-            resolver=self._build_resolver(),
-            stale_days=self.settings.stale_days)
+            resolver=self._build_resolver())
         self.state.bus.subscribe(appstate.LIBRARY_CHANGED,
                                  lambda payload: self._refresh())
         self.state.bus.subscribe(appstate.LIBRARY_CHANGED,
@@ -657,6 +655,7 @@ class TravelReadyGUI:
         tools_menu.add_command(label="Classification & exclusions…", command=self._show_classification_manager)
         tools_menu.add_command(label="Diagnostics…", command=self._show_doctor)
         tools_menu.add_command(label="Refresh Host Hardware", command=self.refresh_hardware_context)
+        tools_menu.add_command(label="Rehearse offline…", command=self._on_rehearse)
         tools_menu.add_command(label="Trip report…", command=self._show_trip_report)
         tools_menu.add_command(label="Test history…", command=self._show_history)
         tools_menu.add_separator()
@@ -2152,6 +2151,14 @@ class TravelReadyGUI:
                     self._on_source_failed(payload)
                 elif kind == "prepared":
                     self._on_prepared(payload)
+                elif kind == "rehearsed":
+                    self._worker_finished()
+                    self._save_library()
+                    self.state.invalidate_readiness()
+                    self._refresh()
+                    self._set_status(payload or "Rehearsal finished.")
+                    if payload:
+                        messagebox.showwarning("Rehearsal stopped", payload)
                 elif kind == "doctor":
                     self._on_doctor(payload)
                 elif kind == "hardware_context":
@@ -2430,14 +2437,23 @@ class TravelReadyGUI:
             reverify_ready=self.settings.reverify_ready,
             resume=resume,
         )
+        asked = False
         if not resume:
             targets, skipped = prepare_run.plan_run(
                 identities, options, env=self.environment, resolver=self.resolver)
+            if not targets and options.launch:
+                # A later return date can make a launch worth doing again.
+                if not self._ask_trip(identities):
+                    return
+                asked = True
+                targets, skipped = prepare_run.plan_run(
+                    identities, options, env=self.environment, resolver=self.resolver)
             if not targets:
                 messagebox.showinfo(
-                    "All ready",
-                    "Every game in this tab is already prepared.\n\n"
-                    "Enable 'Re-verify' in Settings to check them again.")
+                    "Nothing to launch",
+                    "Another launch would not change any game's status here.\n\n"
+                    "To prove them, use Tools > Rehearse offline. Enable "
+                    "'Re-verify' in Settings to launch them again.")
                 return
             # Show exactly which games will be touched, not just how many.
             # This run starts and closes real games, so the user should be
@@ -2465,6 +2481,8 @@ class TravelReadyGUI:
                 return
 
         if options.launch:
+            if not asked and not self._ask_trip(identities):
+                return
             blockers, warnings = prepare_run.preflight()
             if blockers:
                 messagebox.showwarning("Not ready to start", "\n\n".join(blockers))
@@ -2491,6 +2509,60 @@ class TravelReadyGUI:
                 self.ui_queue.put(("done", "Preparation failed."))
 
         self._start_worker(work, f"Preparing {len(identities)} game(s)\u2026")
+
+    def _ask_trip(self, identities) -> bool:
+        """The return date, and once the Xbox permission date. False = cancelled."""
+        trip = offline.Trip.load()
+        back = simpledialog.askstring(
+            "Your trip", "Which day are you back? (YYYY-MM-DD, may be left empty)",
+            initialvalue=str(trip.return_date or ""), parent=self.root)
+        if back is None:
+            return False
+        allowed = None
+        xbox = any(e.launcher == "xbox" for i in identities for e in i.entries)
+        if xbox and not trip.xbox_offline_since and messagebox.askyesno(
+                "Xbox offline play",
+                "Is Xbox app > Settings > App > Offline permissions enabled on "
+                "this device?\n\nOnly launches after it was turned on count."):
+            allowed = simpledialog.askstring(
+                "Xbox offline play", "Since which day? (YYYY-MM-DD)",
+                initialvalue=trip.today.isoformat(), parent=self.root)
+        try:
+            offline.set_trip(return_date=back, xbox_offline_since=allowed)
+        except ValueError as exc:
+            messagebox.showwarning("Date not understood", f"Use YYYY-MM-DD: {exc}")
+            return False
+        self.state.invalidate_readiness()
+        return True
+
+    def _on_rehearse(self) -> None:
+        if self._busy:
+            return
+        identities = self._selected_identities() or self._visible_identities()
+        if not identities:
+            messagebox.showinfo("Nothing to rehearse", "No games in this tab.")
+            return
+        offline.open_airplane_settings()
+        if not messagebox.askokcancel(
+                "Rehearse offline",
+                "Turn on airplane mode (and unplug any network cable), then press "
+                "OK.\n\nGames already launched online are started and closed one "
+                "at a time."):
+            return
+
+        def work() -> None:
+            try:
+                state = prepare_run.run_rehearsal(
+                    identities, stop_event=self.cancel_event,
+                    on_progress=lambda m: (self.ui_queue.put(("log", m)),
+                                           self.ui_queue.put(("status", m.strip()))),
+                    on_game=lambda _e: self.root.after(0, self._save_library))
+                self.ui_queue.put(("rehearsed", state.halted_reason))
+            except Exception as exc:
+                self.ui_queue.put(("log", f"Rehearsal failed: {exc}"))
+                self.ui_queue.put(("done", "Rehearsal failed."))
+
+        self._start_worker(work, "Rehearsing offline\u2026")
 
     def _on_resume_travel(self) -> None:
         self._on_prepare_travel(resume=True)
@@ -3006,7 +3078,6 @@ class TravelReadyGUI:
         frame = ttk.Frame(window, padding=20)
         frame.pack(fill="both", expand=True)
 
-        stale = tk.IntVar(value=self.settings.stale_days)
         smoke = tk.DoubleVar(value=self.settings.smoke_duration)
         reverify = tk.BooleanVar(value=self.settings.reverify_ready)
         cleanup = tk.BooleanVar(value=self.settings.cleanup_after_test)
@@ -3019,9 +3090,6 @@ class TravelReadyGUI:
         device_var = tk.StringVar(value=current_label)
         sync_var = tk.BooleanVar(value=prefs.rogallylife_sync_allowed)
 
-        ttk.Label(frame, text="A pass goes stale after (days)").grid(row=0, column=0,
-                                                                    sticky="w", pady=8)
-        ttk.Spinbox(frame, from_=1, to=90, textvariable=stale, width=8).grid(row=0, column=1, sticky="w")
         ttk.Label(frame, text="Smoke test duration (seconds)").grid(row=1, column=0,
                                                                    sticky="w", pady=8)
         ttk.Spinbox(frame, values=lt.SMOKE_PRESETS, textvariable=smoke,
@@ -3048,7 +3116,6 @@ class TravelReadyGUI:
             variable=sync_var).grid(row=7, column=0, columnspan=2, sticky="w", pady=8)
 
         def save() -> None:
-            self.settings.stale_days = int(stale.get())
             self.settings.smoke_duration = float(smoke.get())
             self.settings.reverify_ready = bool(reverify.get())
             self.settings.cleanup_after_test = bool(cleanup.get())
@@ -3237,7 +3304,7 @@ class TravelReadyGUI:
                 attn_cnt += 1
                 reason = ""
                 for chk in getattr(rep, "checks", ()) or ():
-                    if getattr(chk, "status", "") in ("FAIL", "WARN") and getattr(chk, "reason", ""):
+                    if chk.outcome in ("FAIL", "WARN") and chk.reason:
                         reason = chk.reason
                         break
                 if not reason:
@@ -3259,7 +3326,7 @@ class TravelReadyGUI:
         dev_details = " · ".join(
             p for p in (hw_summary.get("display"), hw_summary.get("battery"))
             if p and p != "—"
-        ) or "Passes go stale after 7 days."
+        ) or "How long a launch counts depends on the store."
         dev_note = (
             "Handheld profile active — TDP & battery guidance tailored to this device."
             if (ctx and getattr(ctx, "device_category", "") == "handheld")

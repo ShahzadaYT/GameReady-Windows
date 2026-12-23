@@ -71,8 +71,15 @@ Get-FileHash .\TravelReady.exe -Algorithm SHA256
    **Test selected** instead. Each game is opened the way its launcher would
    open it, checked, and closed again (you can turn off closing in
    **Settings**).
-3. Games marked **Ready** started successfully. For anything else, select the
-   game and read the **Details** panel: it says what is wrong and what to do.
+3. Games marked **Ready** started successfully while online. That is not yet
+   proof they work offline. For anything else, select the game and read the
+   **Details** panel: it says what is wrong and what to do.
+4. To prove it, turn on airplane mode and choose **Tools > Rehearse offline**
+   (or `travelready rehearse`). Each game is started and closed again with the
+   internet off.
+
+How long a launch counts depends on the store: 30 days for EA and Game Pass,
+one year for Xbox games you own. The other stores publish no number.
 
 TravelReady never changes a game's settings unless you press **Apply safe
 settings** and approve the exact change, and it backs the file up first.

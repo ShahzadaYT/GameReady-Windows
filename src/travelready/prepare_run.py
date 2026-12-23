@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
-from . import environment, history
+from . import environment, history, offline
 from .apppaths import data_file
 from .identity import GameIdentity, build_identities
 from .library import GameEntry
@@ -164,7 +164,6 @@ class PrepareOptions:
     cleanup: bool = True
     smoke_duration: Optional[float] = None
     reverify_ready: bool = False
-    stale_days: int = 30
     resume: bool = False
 
 
@@ -174,11 +173,12 @@ def plan_run(identities: Sequence[GameIdentity], options: PrepareOptions,
 
     A game is skipped, with the reason recorded, when TravelReady cannot close
     what it would start — the older build's rule, which exists so that a
-    prepare run does not leave a pile of games running — or when it is already
-    ready and re-verification was not asked for.
+    prepare run does not leave a pile of games running — or when another launch
+    cannot improve its offline status and re-verification was not asked for.
     """
     from .launch_tester import can_auto_close
 
+    trip = offline.Trip.load()
     targets: List[GameIdentity] = []
     skipped: Dict[str, str] = {}
     for identity in identities:
@@ -186,18 +186,69 @@ def plan_run(identities: Sequence[GameIdentity], options: PrepareOptions,
         if installation is None:
             skipped[identity.key] = "no installation found"
             continue
-        report = assess(identity, env=env, resolver=resolver, installation=installation)
-        if report.readiness in (READY, READY_WITH_WARNINGS) and not options.reverify_ready:
-            first = report.check("first_launch")
-            if first is not None and first.outcome == PASS:
-                skipped[identity.key] = "already verified recently"
-                continue
+        status = offline.evaluate(installation.entry, trip)
+        if not status.launch_again and not options.reverify_ready:
+            skipped[identity.key] = f"{status.status}: {status.reason}"
+            continue
         ok, reason = can_auto_close(installation.entry)
         if options.launch and not ok:
             skipped[identity.key] = f"cannot be closed safely: {reason}"
             continue
         targets.append(identity)
     return targets, skipped
+
+
+def run_rehearsal(identities: Sequence[GameIdentity], *,
+                  on_progress: Optional[Callable[[str], None]] = None,
+                  on_game: Optional[Callable] = None, stop_event=None, **engine):
+    """Start each game with the network off and record what happens.
+
+    Takes the games already launched online; the launch and close cycle, and
+    every protection in it, is the one Prepare uses. Returns the queue state.
+    """
+    from .launch_tester import MODE_SMOKE, can_auto_close
+
+    note = on_progress or (lambda _m: None)
+    trip = offline.Trip.load()
+    entries: List[GameEntry] = []
+    for identity in identities:
+        installation = identity.best_installation()
+        if installation is None:
+            continue
+        entry = installation.entry
+        status = offline.evaluate(entry, trip)
+        if status.status == offline.PROVEN:
+            continue
+        why = ""
+        if not entry.online_launch_at or (
+                entry.launcher == "xbox" and status.status == offline.NEEDS_YOU
+                and status.launch_again):
+            why = status.reason
+        elif offline.unsupported(entry):
+            why = status.reason
+        else:
+            ok, reason = can_auto_close(entry)
+            why = "" if ok else f"cannot be closed safely: {reason}"
+        if why:
+            note(f"Skipping {identity.canonical_title}: {why}")
+        else:
+            entries.append(entry)
+
+    def finished(entry: GameEntry, result) -> None:
+        # Only what the queue saw stay offline throughout counts.
+        if result is None or result.network != "offline":
+            return
+        record(entry, result)                  # saved game by game
+        history.append_results([result], data_file("history.json"))
+        note(f"{entry.name}: "
+             f"{'proven offline' if result.status == 'PASS' else result.status}")
+        if on_game:
+            on_game(entry)
+
+    return run_sequential_queue(
+        entries, mode=MODE_SMOKE, offline=True, on_result=finished,
+        on_start=lambda e: note(f"Rehearsing {e.name}"), on_progress=note,
+        stop_event=stop_event, **engine)
 
 
 def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
@@ -344,8 +395,10 @@ def preflight() -> tuple:
     if environment.restart_waiting():
         warnings.append("Windows is waiting to restart. Restart first, so it "
                         "does not happen during the run.")
-    warnings.append("Xbox games: turn on Xbox app > Settings > App > Offline "
-                    "permissions before the run.")
+    if not offline.Trip.load().xbox_offline_since:
+        warnings.append("Xbox games: turn on Xbox app > Settings > App > Offline "
+                        "permissions before the run, or their launches will not "
+                        "count.")
     return blockers, warnings
 
 

@@ -22,7 +22,7 @@ from typing import Callable, Dict, List, Optional, Sequence
 
 from . import __version__
 from .apppaths import backups_dir, data_dir, data_file
-from .environment import Environment, current
+from .environment import Environment, current, probe_network
 from .library import LIBRARY_FILE, GameEntry, identity_key, load_library
 
 OK = "OK"
@@ -337,11 +337,11 @@ def _check_source(report: DoctorReport, env: Environment) -> None:
 
     if not sync_on:
         report.add(section, "Source reachable", INFO, "not checked while sync is off")
-    elif not env.network:
-        report.add(section, "Source reachable", WARN, env.network.detail,
+    elif not (source := probe_network()):
+        report.add(section, "Source reachable", WARN, source.detail,
                    fix_hint="Cached profiles still work offline.")
     else:
-        report.add(section, "Source reachable", OK, env.network.detail)
+        report.add(section, "Source reachable", OK, source.detail)
 
 
 def _mark_stale(cache, keys: Sequence[str]) -> None:
