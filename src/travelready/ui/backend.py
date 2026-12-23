@@ -32,7 +32,7 @@ from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, 
 STORES = {"steam": "Steam", "epic": "Epic", "xbox": "Xbox", "ea": "EA", "ubisoft": "Ubisoft",
           "battlenet": "Battle.net", "gog": "GOG"}
 ALREADY_SET = "Already set this way."
-UNCLOSABLE = "cannot be closed safely"
+UNCLOSABLE = prepare_run.UNCLOSABLE
 
 
 def pretty(value: str) -> str:
@@ -186,17 +186,11 @@ class EngineBackend:
                 if inst is not None]
 
     def _game(self, identity, trip, causes) -> Game:
-        status = offline.game_status(identity, trip)
-        short, explanation = status.short, status.reason
-        cause = causes.get(identity.key, "")
-        if status.status == offline.NEEDS_YOU and cause and not cause.startswith(UNCLOSABLE):
-            # What the last run saw beats what can be guessed from the record.
-            short = "sign in" if cause.startswith("Sign in") else short
-            explanation = f"{cause}. {explanation}"
+        status = prepare_run.trip_status(identity, trip, causes.get(identity.key, ""))
         inst = identity.best_installation()
         return Game(identity.key, identity.canonical_title,
                     _store(inst.entry.launcher if inst else ""),
-                    Status(offline.STATUSES.index(status.status)), short, explanation)
+                    Status(offline.STATUSES.index(status.status)), status.short, status.reason)
 
     def _causes(self) -> Dict[str, str]:
         run = prepare_run.load_run()
@@ -499,13 +493,14 @@ class EngineBackend:
             self._save()
             self.state.invalidate_readiness()
             self.app.refresh()
-            text = prepare_run.render_run_report(run, identities)
+            text = prepare_run.render_run_report(run, self.state.identities)
             buttons = [("Close", None)]
             if run.causes:
                 keys = list(run.causes)
                 buttons.append((f"Retry {len(keys)}", lambda: self._plan(keys)))
-            self.app.choose("Preparation", [(line,) for line in text.splitlines()],
-                            columns=(0.0,), buttons=buttons)
+            summary, *rest = text.splitlines()      # a stop reason is long: wrap it
+            self.app.choose("Preparation", [(line,) for line in rest if line],
+                            message=summary, columns=(0.0,), buttons=buttons)
 
         return self._task("Preparing", work, done, total)
 

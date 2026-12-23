@@ -9,10 +9,12 @@ import pytest
 
 from conftest import FIXTURES
 from travelready import doctor as doctor_mod
+from travelready import offline
 from travelready import prepare_run as pr
 from travelready.classification import split_games
 from travelready.environment import offline_environment
 from travelready.identity import build_identities
+from travelready import launch_tester as lt
 from travelready.library import GameEntry, load_library
 
 
@@ -236,29 +238,51 @@ def test_no_launch_mode_assesses_without_launching(identities, tmp_path):
     assert len(run.done) == 4
 
 
-def test_the_report_numbers_come_from_recorded_state(identities, tmp_path):
-    run = pr.run_preparation(identities, pr.PrepareOptions(reverify_ready=True),
-                             env=offline_environment(),
-                             launcher=_counting_launcher([]),
-                             run_path=tmp_path / "run.json")
-    text = pr.render_run_report(run, identities)
-    assert f"Games checked: {len(run.done)}" in text
-    assert "Launcher readiness:" in text
-    assert "ROG Ally Life:" in text
-
-
-def test_an_interrupted_report_says_how_to_continue(identities, tmp_path):
-    stop = threading.Event()
-    calls = []
+def test_the_report_is_short_and_speaks_like_the_trip_screen(identities, tmp_path):
+    games = identities[:4]
 
     def launch(identity, options, note, stop_event):
-        calls.append(identity.key)
+        entry = identity.best_installation().entry
+        if identity is games[0]:
+            return lt.TestResult(entry.name, status="FAIL", cause="Sign in to the store")
+        return lt.TestResult(entry.name, status="PASS")
+
+    run = pr.run_preparation(games, pr.PrepareOptions(reverify_ready=True),
+                             env=offline_environment(), launcher=launch,
+                             run_path=tmp_path / "run.json")
+    text = pr.render_run_report(run, games)
+    lines = text.splitlines()
+    assert lines[0] == f"Started {len(run.started)} of {run.total} games. The run finished."
+    assert len(run.started) == run.total - 1
+    for old in ("TRAVEL PREPARATION", "READY", "Launcher readiness", "ROG Ally Life",
+                "Needs your attention"):
+        assert old not in text
+    assert f"    {games[0].canonical_title}" in lines        # grouped under its cause
+
+    counted = {}
+    for line in lines[lines.index("Offline status:") + 1:]:
+        if not line.startswith("    "):
+            name, number = line.strip().rsplit(": ", 1)
+            counted[name] = int(number)
+    trip = offline.Trip.load()
+    real = [pr.trip_status(g, trip, run.causes.get(g.key, "")).status for g in games]
+    assert counted == {s: real.count(s) for s in offline.STATUSES if s in real}
+    assert list(counted) == [s for s in offline.STATUSES if s in real]      # worst first
+    assert "    sign in: 1" in lines
+
+
+def test_an_interrupted_report_says_why_it_stopped(identities, tmp_path):
+    stop = threading.Event()
+
+    def launch(identity, options, note, stop_event):
         stop.set()
 
     run = pr.run_preparation(identities, pr.PrepareOptions(reverify_ready=True),
                              env=offline_environment(), launcher=launch,
                              stop_event=stop, run_path=tmp_path / "run.json")
-    assert "--resume" in pr.render_run_report(run, identities)
+    first = pr.render_run_report(run, identities).splitlines()[0]
+    assert first.endswith(f"The run stopped: stopped by the user. {len(run.remaining)} not done.")
+    assert pr.load_run(tmp_path / "run.json").started == run.started
 
 
 def test_settings_are_never_applied_by_a_prepare_run():

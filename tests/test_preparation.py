@@ -423,8 +423,6 @@ def test_summaries_add_up():
     counts = prep.summarise(reports)
     assert counts["total"] == len(identities)
     assert sum(counts[v] for v in prep.READINESS_ORDER) == counts["total"]
-    per_launcher = prep.summarise_by_launcher(reports)
-    assert sum(r["total"] for r in per_launcher.values()) == len(reports)
 
 
 def test_ubisoft_adapter_detect_installed(monkeypatch):

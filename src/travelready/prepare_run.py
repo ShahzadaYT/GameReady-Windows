@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
@@ -35,8 +35,7 @@ from .apppaths import data_file
 from .identity import GameIdentity, build_identities
 from .library import GameEntry
 from .preparation import (
-    ACTION_REQUIRED, PASS, READY, READY_WITH_WARNINGS, PreparationReport,
-    assess, summarise, summarise_by_launcher,
+    PreparationReport, assess,
 )
 from .launch_tester import (
     STATUS_STOPPED, SequentialQueueState, TestResult, record, run_sequential_queue,
@@ -49,6 +48,9 @@ RUN_VERSION = 1
 STATUS_RUNNING = "running"
 STATUS_COMPLETE = "complete"
 STATUS_INTERRUPTED = "interrupted"
+
+#: How a skip reason starts when a game must not be launched at all.
+UNCLOSABLE = "cannot be closed safely"
 
 
 def _now() -> str:
@@ -72,6 +74,8 @@ class PrepareRun:
     current: str = ""
     #: Game key -> why it needs the user.
     causes: Dict[str, str] = field(default_factory=dict)
+    #: Keys of the games that did start.
+    started: List[str] = field(default_factory=list)
 
     # -- progress ----------------------------------------------------------
 
@@ -103,7 +107,7 @@ class PrepareRun:
             "finished_at": self.finished_at, "stop_reason": self.stop_reason,
             "planned": list(self.planned), "done": self.done,
             "skipped": self.skipped, "current": self.current,
-            "causes": self.causes,
+            "causes": self.causes, "started": self.started,
         }
 
     @classmethod
@@ -123,6 +127,7 @@ class PrepareRun:
             version=int(data.get("version", 0) or 0),
             current=str(data.get("current", "")),
             causes={str(k): str(v) for k, v in (data.get("causes") or {}).items()},
+            started=[str(k) for k in data.get("started", [])],
         )
 
     def save(self, path: Optional[Path] = None) -> None:
@@ -324,6 +329,8 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
             record(entry, result)
             history.append_results([result], data_file("history.json"))
         identity = targets[id(entry)]
+        if getattr(result, "status", "") == "PASS" and identity.key not in run.started:
+            run.started.append(identity.key)
         report = assess(identity, env=env, resolver=resolver)
         error = errors.pop(identity.key, "")
         if error:
@@ -440,19 +447,28 @@ def _launch_and_verify(identity: GameIdentity, options: PrepareOptions,
 # the report
 # --------------------------------------------------------------------------
 
-def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity],
-                      *, resolver=None) -> str:
-    """The end-of-run summary. Every number comes from recorded state."""
-    reports = run.reports()
-    counts = summarise(reports)
-    lines = ["TRAVEL PREPARATION " + ("COMPLETE" if run.status == STATUS_COMPLETE
-                                      else run.status.upper()),
-             "=" * 58, ""]
-    lines.append(f"Games checked: {len(reports)}")
-    if run.skipped:
-        lines.append(f"Skipped:       {len(run.skipped)}")
-    groups: Dict[str, List[str]] = {}
+def trip_status(identity: GameIdentity, trip, cause: str = "") -> offline.GameStatus:
+    """A game's status in the words the Trip screen and the run report use."""
+    status = offline.game_status(identity, trip)
+    if status.status != offline.NEEDS_YOU or not cause or cause.startswith(UNCLOSABLE):
+        return status
+    # What the last run saw beats what can be guessed from the record.
+    short = "sign in" if cause.startswith("Sign in") else status.short
+    return replace(status, short=short, reason=f"{cause}. {status.reason}")
+
+
+def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> str:
+    """What happened in the run, and where every game in ``identities`` stands now."""
+    first = f"Started {len(run.started)} of {run.total} games. "
+    if run.status == STATUS_COMPLETE:
+        first += "The run finished."
+    else:
+        first += (f"The run stopped: {run.stop_reason or 'it was interrupted'}. "
+                  f"{len(run.remaining)} not done.")
+    lines = [first]
+
     names = {i.key: i.canonical_title for i in identities}
+    groups: Dict[str, List[str]] = {}
     for key, cause in run.causes.items():
         groups.setdefault(cause, []).append(names.get(key, key))
     if groups:
@@ -460,39 +476,16 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity],
         for cause, games in sorted(groups.items()):
             lines.append(f"  {cause}: {len(games)} game{'s' if len(games) != 1 else ''}")
             lines += [f"    {name}" for name in sorted(games, key=str.lower)]
-    lines.append("")
-    for verdict in ("READY", "READY_WITH_WARNINGS", "ACTION_REQUIRED",
-                    "NOT_READY", "UNSUPPORTED", "UNKNOWN"):
-        if counts.get(verdict):
-            lines.append(f"  {verdict.replace('_', ' '):<22}{counts[verdict]:>4}")
 
-    per_launcher = summarise_by_launcher(reports)
-    if per_launcher:
-        lines += ["", "Launcher readiness:"]
-        for launcher, row in per_launcher.items():
-            lines.append(f"  {launcher:<12}{row['ready']:>3}/{row['total']}")
-
-    settings_counts: Dict[str, int] = {}
-    for report in reports:
-        settings_counts[report.settings_state or "UNKNOWN"] = \
-            settings_counts.get(report.settings_state or "UNKNOWN", 0) + 1
-    if settings_counts:
-        lines += ["", "ROG Ally Life:"]
-        labels = {"PASS": "profile found", "WARN": "no profile / needs review",
-                  "UNKNOWN": "not checked", "NOT_APPLICABLE": "not applicable"}
-        for state, count in sorted(settings_counts.items()):
-            lines.append(f"  {labels.get(state, state):<28}{count:>4}")
-
-    needing = [r for r in reports if r.readiness == ACTION_REQUIRED]
-    if needing:
-        lines += ["", f"Needs your attention ({len(needing)}):"]
-        for report in sorted(needing, key=lambda r: r.game.lower())[:15]:
-            first = report.failures[0] if report.failures else None
-            lines.append(f"  {report.game[:40]:<42}{first.reason[:34] if first else ''}")
-        if len(needing) > 15:
-            lines.append(f"  … and {len(needing) - 15} more")
-
-    if run.resumable:
-        lines += ["", f"{len(run.remaining)} game(s) not yet processed. "
-                      f"Continue with: travelready prepare --resume"]
+    trip = offline.Trip.load()
+    statuses = [trip_status(i, trip, run.causes.get(i.key, "")) for i in identities]
+    lines += ["", "Offline status:"]
+    for name in offline.STATUSES:                       # worst first, as on Trip
+        these = [s for s in statuses if s.status == name]
+        if not these:
+            continue
+        lines.append(f"  {name}: {len(these)}")
+        if name == offline.NEEDS_YOU:
+            reasons = Counter(s.short for s in these if s.short)
+            lines += [f"    {short}: {n}" for short, n in reasons.most_common()]
     return "\n".join(lines)

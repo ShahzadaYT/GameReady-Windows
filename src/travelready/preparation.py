@@ -570,14 +570,3 @@ def summarise(reports: Sequence[PreparationReport]) -> Dict[str, int]:
         counts[report.readiness] = counts.get(report.readiness, 0) + 1
     counts["total"] = len(reports)
     return counts
-
-
-def summarise_by_launcher(reports: Sequence[PreparationReport]) -> Dict[str, Dict[str, int]]:
-    """``launcher -> {ready, total}`` for the per-launcher readiness table."""
-    out: Dict[str, Dict[str, int]] = {}
-    for report in reports:
-        row = out.setdefault(report.launcher or "other", {"ready": 0, "total": 0})
-        row["total"] += 1
-        if report.readiness in (READY, READY_WITH_WARNINGS):
-            row["ready"] += 1
-    return dict(sorted(out.items()))

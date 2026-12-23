@@ -365,7 +365,9 @@ def cmd_prepare(args) -> int:
     save_games()
 
     print()
-    print(prepare_run.render_run_report(run, identities, resolver=resolver))
+    print(prepare_run.render_run_report(run, identities))
+    if run.resumable:
+        print("Continue with: travelready prepare --resume")
     return 0 if run.status == prepare_run.STATUS_COMPLETE else 1
 
 
