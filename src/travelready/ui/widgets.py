@@ -77,6 +77,15 @@ class Button(tk.Frame):
         return False
 
 
+def _measuring_fonts(widget: tk.Misc):
+    """One pair per window. A Font per list would be garbage after every redraw, and
+    whichever thread collected it, a worker included, would then call into Tk."""
+    root = widget._root()
+    if not hasattr(root, "_row_fonts"):
+        root._row_fonts = tkfont.Font(root, font=BODY), tkfont.Font(root, font=BOLD)
+    return root._row_fonts
+
+
 class RowList(tk.Canvas):
     """A scrolling list drawn on one canvas, so 150 rows cost the same as ten.
 
@@ -101,8 +110,7 @@ class RowList(tk.Canvas):
         self.offset = 0
         self.empty = empty
         self.focused = False
-        self._font = tkfont.Font(self, font=BODY)
-        self._bold = tkfont.Font(self, font=BOLD)
+        self._font, self._bold = _measuring_fonts(self)
         self._press: Optional[Tuple[int, int]] = None
         self._dragged = False
         self.bind("<Configure>", lambda _e: self._reveal())

@@ -1,3 +1,4 @@
+import gc
 import sys
 from pathlib import Path
 
@@ -22,6 +23,14 @@ FIXTURES = Path(__file__).parent / "fixtures"
 # the real one (preferences such as the ROG Ally Life sync decision live there).
 
 SUITE_DEVICE = "rog_ally_x"
+
+
+@pytest.fixture(autouse=True)
+def _old_windows_die_on_this_thread():
+    """A destroyed Tk root is garbage in a cycle. If a later test's worker thread
+    is the one to collect it, Tcl aborts the whole run (seen on CI's Windows)."""
+    gc.collect()
+    yield
 
 
 @pytest.fixture(autouse=True)
