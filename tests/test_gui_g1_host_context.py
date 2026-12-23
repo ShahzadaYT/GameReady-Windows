@@ -198,6 +198,7 @@ def _make_gui(tmp_path, monkeypatch, **gui_kwargs):
 
 
 def test_gui_host_context_desktop_and_no_generic_pc_or_rog_ally_x(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRAVELREADY_DEVICE")     # this test is about detection
     root, gui = _make_gui(tmp_path, monkeypatch, device_ctx=_desktop_ctx())
     try:
         assert gui.detected_device_id == "desktop_nvidia"
@@ -227,6 +228,7 @@ def test_gui_host_context_desktop_and_no_generic_pc_or_rog_ally_x(tmp_path, monk
 
 
 def test_gui_async_detection_failure_never_falls_back_to_rog_ally_x(tmp_path, monkeypatch):
+    monkeypatch.delenv("TRAVELREADY_DEVICE")     # this test is about detection
     def _boom():
         raise RuntimeError("Simulated probe failure")
 

@@ -210,12 +210,33 @@ manually verified, rather than refusing to start it at all.
 ## Game settings
 
 ROG Ally Life (<https://rogallylife.com/>) is the **primary** source of
-recommended per-game settings. TravelReady syncs them into a local cache,
+recommended per-game settings. TravelReady can sync them into a local cache,
 matches them to your installed games, and independently decides what it is
 allowed to change.
 
 > ROG Ally Life is a community source. It is **not** ASUS, and TravelReady
 > never presents it as official ASUS guidance.
+
+### Syncing is off until you record permission
+
+TravelReady does not download from ROG Ally Life by default. The site's
+`robots.txt` asks AI agents not to use its content and says the site depends on
+direct visits, and it offers no API or licence. So bulk syncing waits until you
+have the site's permission and record that decision. Opening a game's page in
+your browser (**View source**) is always available, and recommendations
+already in the cache keep working.
+
+```
+travelready settings permission                    # show the current decision
+travelready settings permission --allow --note "who agreed, when"
+travelready settings permission --deny             # turn it off again
+```
+
+The same switch is in the window under **Settings**. While it is off,
+TravelReady makes no request to the site at all — not even the reachability
+check.
+
+Once sync is allowed:
 
 ```
 travelready settings update                        # sync the local cache
@@ -227,6 +248,24 @@ travelready settings show   "Clair Obscur: Expedition 33" --mode battery
 
 The cache works offline, which is the point — sync before you travel and the
 recommendations come with you.
+
+### Which device a recommendation was tested on
+
+Recommendations are judged against the device TravelReady is running on, not
+a fixed model. It reads the model code and CPU (read-only) and tells apart the
+ROG Ally with a Ryzen Z1 Extreme or a Ryzen Z1, the Ally X, the Xbox Ally and
+the Xbox Ally X. Only a recommendation tested on your exact device can be
+applied; one tested on a sibling with the same chip is shown for review, and
+one tested on different hardware is shown for reference only.
+
+```
+travelready device                       # what was detected, and why
+travelready device --set rog_ally_x      # choose it yourself if detection is wrong
+travelready device --auto                # back to detection
+```
+
+Each plan says **Tested on**, **Your device** and an evidence status
+(Community Tested, Compatible Estimate or Unverified).
 
 ### Performance profiles
 
@@ -240,6 +279,9 @@ reasoning and what else was published:
 | `--mode balanced` | around 18W, the site's balance point |
 | `--mode performance` | the highest published wattage |
 | `--max-watts 18` | never above that wattage |
+
+The suggested TDP is the one wattage the mode chose from the profile: a
+"15/18W" profile chosen for battery suggests 15W.
 
 If the source publishes nothing suitable, TravelReady says so rather than
 inventing a profile between two real ones.

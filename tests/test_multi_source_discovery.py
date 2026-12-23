@@ -290,3 +290,22 @@ def test_deduplication_prefers_richer_profile():
     ranked = deduplicate_and_rank([p1, p2])
     assert len(ranked) == 1
     assert len(ranked[0].in_game_settings) == 2
+
+
+def test_rog_ally_life_is_not_contacted_while_sync_is_off(monkeypatch):
+    """The live search is a download from the site, so it needs permission."""
+    from travelready.optimiser.sources import adapters
+    from travelready.preferences import set_rogallylife_sync
+
+    calls = []
+    monkeypatch.setattr(adapters.urllib.request, "urlopen",
+                        lambda *a, **k: calls.append(a) or (_ for _ in ()).throw(OSError("x")))
+    identity = resolve_game_identity("Hades", online_steam_lookup=False)
+
+    _, status = RogAllyLifeAdapter(resolver=None).discover(identity)
+    assert calls == []
+    assert status.status == "skipped"
+
+    set_rogallylife_sync(True, note="test")
+    RogAllyLifeAdapter(resolver=None).discover(identity)
+    assert len(calls) == 1

@@ -389,11 +389,12 @@ def _settings_check(identity: GameIdentity, resolver, env: Environment) -> Check
     outcomes — a profile, no profile, and *we have not looked* — which the
     previous implementation collapsed into "No profile".
     """
+    from .preferences import rogallylife_sync_hint
+
     if resolver is None:
         return Check("settings", "ROG Ally Life profile", UNKNOWN,
                      "the recommendation cache has not been consulted",
-                     LIVE_NETWORK_REQUIRED,
-                     fix="Run 'travelready settings update' while you are online.")
+                     LIVE_NETWORK_REQUIRED, fix=rogallylife_sync_hint())
     entry = identity.best_installation().entry if identity.installed else None
     if entry is None:
         return Check("settings", "ROG Ally Life profile", NOT_APPLICABLE,
@@ -421,8 +422,7 @@ def _settings_check(identity: GameIdentity, resolver, env: Environment) -> Check
     if not cached:
         return Check("settings", "ROG Ally Life profile", UNKNOWN,
                      "no recommendations have been downloaded yet",
-                     LIVE_NETWORK_REQUIRED,
-                     fix="Run 'travelready settings update' while you are online.")
+                     LIVE_NETWORK_REQUIRED, fix=rogallylife_sync_hint())
 
     return Check("settings", "ROG Ally Life profile", WARN,
                  "no recommendation published for this game", PURE_LOGIC)

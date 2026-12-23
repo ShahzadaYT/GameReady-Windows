@@ -31,25 +31,48 @@ if TYPE_CHECKING:
 
 from ...library import GameEntry
 from ..model import (
-    CATEGORY_DEVICE, CATEGORY_GAME, TARGET_DEVICE, GameProfile, Recommendation,
+    CATEGORY_DEVICE, CATEGORY_GAME, GameProfile, Recommendation, device_name,
 )
 from .cache import ProfileCache
 from .capability import SCOPE_DEVICE, SCOPE_GAME, SCOPE_INFO, capability_for
 from .matcher import AUTO_THRESHOLD, MatchResult, match
-from .model import FAMILY_COVERS, SourceGame, SourceProfile
+from .model import (
+    DEVICE_ROG_ALLY_FAMILY, FAMILY_MEMBERS, SourceGame, SourceProfile,
+)
 from .select import MODE_BALANCED, Selection, select_profile
 
-#: The device family whose posts apply to a given TravelReady target device.
+#: The post family that is the nearest reference for each device class.
 _FAMILY_FOR_DEVICE = {
     device: family
-    for family, devices in FAMILY_COVERS.items()
+    for family, devices in FAMILY_MEMBERS.items()
     for device in devices
 }
 
 
 def family_for_device(device: str) -> str:
-    """Which ROG Ally Life post family covers ``device``."""
+    """Which ROG Ally Life post family is written for ``device``'s product line.
+
+    ``""`` for a device outside both lines. Being in the line makes a post a
+    *reference* for the device; whether it is *evidence* for it is decided by
+    :func:`travelready.optimiser.evidence.match_device`.
+    """
     return _FAMILY_FOR_DEVICE.get(str(device or ""), "")
+
+
+def reference_family_for(device: str) -> str:
+    """The family to look in for ``device``: its own line, else the ROG Ally
+    posts as reference only (an unrecognised device never matches them as
+    tested hardware)."""
+    return family_for_device(device) or DEVICE_ROG_ALLY_FAMILY
+
+
+def _resolve_target(target_device: Optional[str]) -> str:
+    """``None`` means the device GameReady is running on, never a fixed model."""
+    if target_device:
+        return str(target_device)
+    from ...device import current_device_class
+
+    return current_device_class()
 
 
 #: "1600x900", "1920 x 1080" — a resolution stated as a pair.
@@ -108,9 +131,15 @@ def _recommendation_for(setting, profile: SourceProfile) -> Optional[Recommendat
                           note=setting.label)
 
 
-def to_game_profile(game: SourceGame, selection: Selection,
-                    target_device: str = TARGET_DEVICE) -> Optional[GameProfile]:
-    """Build the optimiser's :class:`GameProfile` from a selected source profile."""
+def to_game_profile(game: SourceGame, selection: Selection) -> Optional[GameProfile]:
+    """Build the optimiser's :class:`GameProfile` from a selected source profile.
+
+    The profile records the devices the *source* says it tested on, not the
+    device GameReady happens to be running on. Stamping the running device
+    here is what used to make every machine look like a tested Ally X; whether
+    the evidence fits this device is decided later, by
+    :func:`travelready.optimiser.evidence.match_device`.
+    """
     if selection.profile is None:
         return None
 
@@ -144,12 +173,17 @@ def to_game_profile(game: SourceGame, selection: Selection,
         recommendations.append(recommendation)
 
     # The profile's own headline numbers are recommendations in their own right,
-    # and are device-scoped so they are reported but never applied.
-    if selection.profile.max_tdp and "tdp_watts" not in {r.key for r in recommendations}:
+    # and are device-scoped so they are reported but never applied. The power
+    # target is the one wattage the selection chose from the profile's
+    # published set: a "15/18W" profile chosen for battery means 15 W.
+    if selection.watts is not None and "tdp_watts" not in {r.key for r in recommendations}:
+        published = "/".join(str(w) for w in selection.profile.tdp_watts)
         recommendations.append(Recommendation(
-            key="tdp_watts", value=str(selection.profile.max_tdp),
+            key="tdp_watts", value=str(selection.watts),
             category=CATEGORY_DEVICE, optional=True,
-            note="Set in Armoury Crate. TravelReady does not change TDP."))
+            note=(f"Set in Armoury Crate. The profile publishes {published}W; "
+                  f"{selection.watts}W suits {selection.mode} mode. "
+                  f"GameReady does not change TDP.")))
     if selection.profile.vram_gb and "vram_allocation_gb" not in {r.key for r in recommendations}:
         recommendations.append(Recommendation(
             key="vram_allocation_gb", value=str(selection.profile.vram_gb),
@@ -167,17 +201,20 @@ def to_game_profile(game: SourceGame, selection: Selection,
     if game.performance_summary:
         notes.append(game.performance_summary)
 
+    evidenced = list(game.evidenced_on)
+    tested = ", ".join(device_name(d) for d in evidenced) or "no stated device"
     return GameProfile(
         game_name=game.title,
-        device=target_device,
+        device=evidenced[0] if evidenced else "",
+        evidenced_on=evidenced,
         source=game.source_name,
         source_url=game.source_url,
         recommendations=recommendations,
         source_date=game.last_updated or game.published_at,
         source_version=f"parser {game.parser_version}",
         profile_notes=" | ".join(n for n in notes if n),
-        device_notes=(f"Published for {game.device_family.replace('_', ' ')}; "
-                      f"retrieved {game.retrieved_at}."),
+        device_notes=(f"Published for {game.device_family.replace('_', ' ')}; the "
+                      f"source says it tests on {tested}; retrieved {game.retrieved_at}."),
         hardware_assumptions=(f"Performance rating: {game.performance_rating} "
                               f"({game.rating_word})" if game.performance_rating else ""),
         config_hint="",
@@ -221,12 +258,14 @@ class SourceResolver:
     """
 
     def __init__(self, cache: Optional[ProfileCache] = None,
-                 *, target_device: str = TARGET_DEVICE,
+                 *, target_device: Optional[str] = None,
                  mode: str = MODE_BALANCED,
                  max_watts: Optional[int] = None,
                  store: Optional[ProfileStore] = None) -> None:
         self.cache = cache if cache is not None else ProfileCache()
-        self.target_device = target_device
+        #: The device recommendations are being looked up for. ``None`` means
+        #: the device GameReady is running on (see :mod:`travelready.device`).
+        self.target_device = _resolve_target(target_device)
         self.mode = mode
         self.max_watts = max_watts
         self.store = store
@@ -255,8 +294,10 @@ class SourceResolver:
         return self._games
 
     def candidates(self) -> List[SourceGame]:
-        """Cached posts that cover the target device."""
-        return [g for g in self.games if g.covers_device(self.target_device)]
+        """Cached posts from the family that is the nearest reference for the
+        target device. Being a candidate says nothing about being tested on it."""
+        family = reference_family_for(self.target_device)
+        return [g for g in self.games if g.device_family == family]
 
     def resolve(self, entry: GameEntry, *, mode: Optional[str] = None,
                 accept_review: bool = False) -> Resolution:
@@ -299,7 +340,7 @@ class SourceResolver:
             return resolution
 
         found = match(entry.name, pool,
-                      prefer_family=family_for_device(self.target_device))
+                      prefer_family=reference_family_for(self.target_device))
         if found is None:
             self._resolve_cache[cache_key] = resolution
             return resolution
@@ -327,7 +368,7 @@ class SourceResolver:
             self._resolve_cache[cache_key] = resolution
             return resolution
 
-        resolution.profile = to_game_profile(source_game, selection, self.target_device)
+        resolution.profile = to_game_profile(source_game, selection)
         resolution.status = "matched" if resolution.profile else "no_profiles_published"
         self._resolve_cache[cache_key] = resolution
         return resolution

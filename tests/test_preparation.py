@@ -370,6 +370,15 @@ def test_settings_unknown_when_the_cache_was_never_synced():
     """'Not synced' and 'no recommendation' are different facts."""
     check = prep.assess(_identity(_entry()), env=offline_environment()).check("settings")
     assert check.outcome == prep.UNKNOWN
+    # Sync is off until the user records permission, so the fix says that.
+    assert "settings permission" in check.fix
+
+
+def test_settings_fix_suggests_an_update_once_sync_is_allowed():
+    from travelready.preferences import set_rogallylife_sync
+
+    set_rogallylife_sync(True, note="test")
+    check = prep.assess(_identity(_entry()), env=offline_environment()).check("settings")
     assert "settings update" in check.fix
 
 

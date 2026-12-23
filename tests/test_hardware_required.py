@@ -56,6 +56,61 @@ def test_applying_settings_to_a_real_game_config():
     pytest.skip("Run manually against an installed Unreal Engine game.")
 
 
+# -- device identity (milestone M1) --------------------------------------------
+
+@requires_windows
+def test_device_probe_reads_a_real_machine(monkeypatch):
+    """REQUIRES HARDWARE: the CIM query, registry and power API on Windows."""
+    from travelready import device as D
+
+    spec = D.probe()
+    assert spec.model or spec.baseboard, spec.problems
+    assert spec.cpu, spec.problems
+    assert spec.gpus, spec.problems
+    print(D.describe(spec, D.classify(spec)))
+
+
+@requires_windows
+def test_a_real_ally_is_classified_exactly(monkeypatch):
+    """REQUIRES A ROG ALLY: model code and CPU give the right class.
+
+    Run on each Ally model. Record the printed model, CPU and GPU-memory values
+    in docs/HARDWARE_VALIDATION.md and add the payload to the synthetic ones in
+    tests/test_device_identity.py.
+    """
+    from travelready import device as D
+
+    monkeypatch.delenv(D.ENV_OVERRIDE, raising=False)
+    spec = D.probe()
+    found = D.classify(spec)
+    if "rc7" not in (spec.model + spec.baseboard).lower():
+        pytest.skip(f"not a ROG Ally ({spec.model or 'model unreadable'})")
+    print(D.describe(spec, found))
+    assert found.device_class != D.DEVICE_UNKNOWN, found.reason
+    assert spec.gpu_memory_gb, "the GPU memory reservation should be readable on an Ally"
+
+
+def _live_client():
+    """A real-network client that honours the user's *real* recorded decision.
+
+    The suite gives every test an empty data folder, so the decision is read
+    from the user's own preferences file. Without permission these tests skip:
+    they would otherwise download from the site.
+    """
+    import os
+    from pathlib import Path
+
+    from travelready.optimiser.rogallylife.client import RogAllyLifeClient
+    from travelready.preferences import PREFERENCES_FILE, Preferences
+
+    base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    allowed = Preferences.load(base / "TravelReady" / PREFERENCES_FILE).rogallylife_sync_allowed
+    if not allowed:
+        pytest.skip("ROG Ally Life sync is off; record permission with "
+                    "'travelready settings permission --allow' to run live tests")
+    return RogAllyLifeClient(permitted=lambda: True)
+
+
 # -- ROG Ally Life, live network ---------------------------------------------
 
 def test_rogallylife_is_reachable():
@@ -66,7 +121,7 @@ def test_rogallylife_is_reachable():
     """
     from travelready.optimiser.rogallylife.client import FetchError, RogAllyLifeClient
 
-    client = RogAllyLifeClient()
+    client = _live_client()
     try:
         response = client.get("")
     except FetchError as exc:
@@ -79,7 +134,7 @@ def test_rogallylife_rest_api_is_available():
     """REQUIRES NETWORK: confirms the WP REST API, the preferred route."""
     from travelready.optimiser.rogallylife.client import FetchError, RogAllyLifeClient
 
-    client = RogAllyLifeClient()
+    client = _live_client()
     try:
         client.get("")           # prove the host is reachable first
     except FetchError as exc:
@@ -95,7 +150,7 @@ def test_rogallylife_robots_is_honoured_against_the_real_file():
     """REQUIRES NETWORK: parse the site's real robots.txt."""
     from travelready.optimiser.rogallylife.client import FetchError, RogAllyLifeClient
 
-    client = RogAllyLifeClient()
+    client = _live_client()
     policy = client.robots()
     if not policy.fetched:
         # robots() falls back to a permissive policy when the file cannot be
@@ -113,7 +168,7 @@ def test_a_real_post_parses_into_profiles():
     from travelready.optimiser.rogallylife.known_urls import seed_urls
     from travelready.optimiser.rogallylife.parser import parse_post
 
-    client = RogAllyLifeClient()
+    client = _live_client()
     url = seed_urls("rog_ally_family")[0]
     try:
         response = client.get(url)
@@ -133,7 +188,7 @@ def test_full_sync_against_the_real_site(tmp_path):
     from travelready.optimiser.rogallylife import sync as ral_sync
 
     cache = ProfileCache(tmp_path)
-    report = ral_sync.sync(RogAllyLifeClient(), cache, limit=5)
+    report = ral_sync.sync(_live_client(), cache, limit=5)
     if report.blocked:
         pytest.skip("rogallylife.com unreachable from here")
     assert report.discovered > 0

@@ -72,6 +72,28 @@ class FetchError(Exception):
         self.blocked = blocked
 
 
+NOT_PERMITTED_MESSAGE = (
+    "ROG Ally Life sync is off. GameReady does not download from rogallylife.com "
+    "until you record that you have permission to: the site's robots.txt asks AI "
+    "agents not to use its content and says it depends on direct visits, and it "
+    "offers no API or licence. You can still open any game's page in your browser. "
+    "To turn sync on after you have permission: travelready settings permission --allow")
+
+
+class SourceNotPermitted(FetchError):
+    """A live request was refused because the user has not allowed sync."""
+
+    def __init__(self, message: str = NOT_PERMITTED_MESSAGE) -> None:
+        super().__init__(message, blocked=False)
+
+
+def sync_permitted() -> bool:
+    """Has the user recorded permission to download from ROG Ally Life?"""
+    from ...preferences import rogallylife_sync_allowed
+
+    return rogallylife_sync_allowed()
+
+
 @dataclass
 class Response:
     """One fetched resource."""
@@ -132,21 +154,36 @@ class RobotsPolicy:
 
 
 class RogAllyLifeClient:
-    """Read-only client. Performs no writes of any kind."""
+    """Read-only client. Performs no writes of any kind.
+
+    A client that talks to the real network (no ``opener`` injected) makes no
+    request at all unless the user has recorded permission to sync; every
+    attempt raises :class:`SourceNotPermitted` instead. The check runs before
+    each request, so a decision changed mid-session takes effect at once.
+    """
 
     def __init__(self, base_url: str = SOURCE_BASE, *, timeout: int = DEFAULT_TIMEOUT,
                  delay: float = DEFAULT_DELAY, opener: Optional[Callable] = None,
                  sleep: Callable[[float], None] = time.sleep,
-                 respect_robots: bool = True) -> None:
+                 respect_robots: bool = True,
+                 permitted: Optional[Callable[[], bool]] = None) -> None:
         self.base_url = base_url if base_url.endswith("/") else base_url + "/"
         self.timeout = timeout
         self.delay = delay
+        #: True when requests would reach the real site.
+        self.live = opener is None
+        self._permitted = permitted or sync_permitted
         self._opener = opener or urllib.request.urlopen
         self._sleep = sleep
         self._respect_robots = respect_robots
         self._robots: Optional[RobotsPolicy] = None
         self._last_request = 0.0
         self.requests_made = 0
+
+    def permitted(self) -> bool:
+        """May this client make a request right now? Always true for an
+        injected opener; for the real network, only with recorded permission."""
+        return (not self.live) or bool(self._permitted())
 
     # -- plumbing ----------------------------------------------------------
 
@@ -204,12 +241,16 @@ class RogAllyLifeClient:
             try:
                 response = self._raw(self._absolute("robots.txt"), budget=budget)
                 self._robots = RobotsPolicy(response.body, fetched=True)
+            except SourceNotPermitted:
+                raise
             except FetchError:
                 self._robots = RobotsPolicy("")
         return self._robots
 
     def _raw(self, url: str, *, etag: str = "", last_modified: str = "",
              budget: Optional[Budget] = None) -> Response:
+        if not self.permitted():
+            raise SourceNotPermitted()
         headers = {
             "User-Agent": USER_AGENT,
             "Accept": "application/json, text/html;q=0.9, */*;q=0.5",

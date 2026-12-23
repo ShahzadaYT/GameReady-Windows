@@ -10,6 +10,28 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 # --------------------------------------------------------------------------
+# The device and the data folder are explicit
+# --------------------------------------------------------------------------
+#
+# GameReady judges every recommendation against the device it runs on, which
+# it detects. The suite must not depend on whichever machine runs it, so it
+# names the device once, here: an ROG Ally X, the device the existing tests
+# were written for. Tests about detection itself clear this with monkeypatch.
+#
+# Every test also gets its own empty data folder, so nothing reads or writes
+# the real one (preferences such as the ROG Ally Life sync decision live there).
+
+SUITE_DEVICE = "rog_ally_x"
+
+
+@pytest.fixture(autouse=True)
+def _isolated_device_and_data(monkeypatch, tmp_path_factory):
+    monkeypatch.setenv("TRAVELREADY_DEVICE", SUITE_DEVICE)
+    monkeypatch.setenv("TRAVELREADY_DATA_DIR",
+                       str(tmp_path_factory.mktemp("travelready-data")))
+
+
+# --------------------------------------------------------------------------
 # Make an incomplete run say so
 # --------------------------------------------------------------------------
 #

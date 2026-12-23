@@ -518,9 +518,10 @@ def test_g4_1_change_plan_config_state_and_serialisation(tmp_path):
     assert legacy_dict["profile_selection"]["profile"] == "Balanced"
     assert legacy_dict["recommendation_set"] is None
 
-    # 8. Device safety classifications not broadened (non-rog_ally_x target remains MANUAL)
+    # 8. Device safety classifications not broadened: evidence from a same-APU
+    # sibling is shown for review (CAUTION, never applied), not SAFE.
     dev_other = _make_device(device_id="rog_ally")
     rec_other = recommend_for_mode(ident, catalog, dev_other, kb, mode=MODE_BALANCED, inspection=inspection)
     plan_other = recommendation_set_to_change_plan(rec_other, entry, inspection)
-    assert plan_other.changes[0].safety == MANUAL
+    assert plan_other.changes[0].safety == CAUTION
     assert plan_other.safe == []

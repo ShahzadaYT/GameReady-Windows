@@ -96,7 +96,56 @@ def test_settings_show_says_when_no_profile_exists(capsys, library):
     assert "rogallylife.com" in out
     assert "Cached ROG Ally Life games: 0" in out
     assert "locally imported profiles: 5" in out
+    # Sync is off until permission is recorded, so the hint says so.
+    assert "settings permission" in out
+    assert "settings update" not in out
+
+
+def test_settings_show_suggests_an_update_once_sync_is_allowed(capsys, library):
+    from travelready.preferences import set_rogallylife_sync
+
+    set_rogallylife_sync(True, note="test")
+    code, out, _ = run(capsys, "--library", library, "-q",
+                       "settings", "show", "Mafia: Definitive Edition")
+    assert code == 0
     assert "settings update" in out
+
+
+def test_settings_update_refuses_without_permission(capsys):
+    code, _, err = run(capsys, "settings", "update")
+    assert code == 4
+    assert "sync is off" in err
+    assert "settings permission --allow" in err
+
+
+def test_settings_permission_records_and_reports_the_decision(capsys):
+    code, out, _ = run(capsys, "settings", "permission")
+    assert code == 0 and "sync: OFF" in out
+    code, out, _ = run(capsys, "settings", "permission", "--allow",
+                       "--note", "emailed the site owner")
+    assert code == 0 and "sync: ON" in out and "emailed the site owner" in out
+    code, out, _ = run(capsys, "settings", "permission", "--deny")
+    assert code == 0 and "sync: OFF" in out
+
+
+def test_device_command_reports_the_device_and_how_it_was_decided(capsys):
+    code, out, _ = run(capsys, "device")
+    assert code == 0
+    assert "Device: ROG Ally X" in out
+    assert "TRAVELREADY_DEVICE" in out
+
+
+def test_device_command_saves_and_clears_a_choice(capsys, monkeypatch):
+    from travelready.preferences import Preferences
+
+    monkeypatch.delenv("TRAVELREADY_DEVICE")
+    code, out, _ = run(capsys, "device", "--set", "rog_ally_z1")
+    assert code == 0 and "ROG Ally (Ryzen Z1)" in out
+    assert Preferences.load().device_override == "rog_ally_z1"
+    code, _, _ = run(capsys, "device", "--auto")
+    assert code == 0 and Preferences.load().device_override == ""
+    code, _, err = run(capsys, "device", "--set", "toaster")
+    assert code == 2 and "Unknown device" in err
 
 
 def test_settings_show_reports_an_ambiguous_name(capsys, library):

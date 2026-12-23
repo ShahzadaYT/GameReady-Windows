@@ -26,9 +26,10 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from . import (
-    __version__, appstate, artwork, classification, discovery, doctor as doctor_mod,
-    environment, hardware, history, identity as identity_mod, launch_tester as lt,
-    launchers, preparation, prepare_run, readiness, tasks,
+    __version__, appstate, artwork, classification, device as device_mod,
+    discovery, doctor as doctor_mod, environment, hardware, history,
+    identity as identity_mod, launch_tester as lt, launchers, preferences,
+    preparation, prepare_run, readiness, tasks,
 )
 from . import apppaths
 from . import vault_widgets
@@ -46,7 +47,7 @@ from .optimiser import profiles as opt_profiles
 from .optimiser import recommender as opt_recommender
 from .optimiser import transaction as opt_tx
 from .optimiser import model as opt_model
-from .optimiser.model import TARGET_DEVICE
+from .optimiser.model import DEVICE_UNKNOWN, KNOWN_DEVICES, device_name
 from .optimiser.rogallylife import SOURCE_BASE, SOURCE_NAME
 from .optimiser.rogallylife import bridge as ral_bridge
 from .optimiser.rogallylife import sync as ral_sync
@@ -250,8 +251,14 @@ class TravelReadyGUI:
         else:
             self.detected_device_id = hardware.UNKNOWN
             self.detected_device_label = "Detecting hardware…"
+        env = environment.current(check_network=False)
+        #: Which device recommendations are judged against: the user's choice,
+        #: else detection, else unknown (reference only). Never a fixed model.
+        self.device = device_mod.resolve_device(
+            spec=env.device if env.device is not None else device_mod.DeviceSpec(
+                problems=["not probed: not running on Windows"]))
         self.state = appstate.AppState(
-            environment=environment.current(check_network=False),
+            environment=env,
             resolver=self._build_resolver(),
             stale_days=self.settings.stale_days)
         self.state.bus.subscribe(appstate.LIBRARY_CHANGED,
@@ -345,16 +352,15 @@ class TravelReadyGUI:
                 self.kb = opt_kb.KnowledgeBase()
 
     def _build_resolver(self) -> ral_bridge.SourceResolver:
-        dev_id = getattr(self, "detected_device_id", hardware.UNKNOWN)
-        # Map only verified Ally hosts to their Ally Life profile target.
-        # Non-Ally or unknown hosts use rog_ally strictly as an advisory lookup
-        # key and are never silently promoted to rog_ally_x.
-        if dev_id in ("asus_rog_ally_x", opt_model.DEVICE_ROG_ALLY_X):
-            target_dev = opt_model.DEVICE_ROG_ALLY_X
-        else:
-            target_dev = opt_model.DEVICE_ROG_ALLY
+        target = self.device.device_class
+        ctx = getattr(self, "device_ctx", None)
+        if (self.device.origin not in ("override", "environment")
+                and (ctx is not None or getattr(self, "_hardware_error", None))
+                and getattr(ctx, "device_id", "") not in KNOWN_DEVICES):
+            # The host probe disagrees or failed: advise only, never assume.
+            target = DEVICE_UNKNOWN
         return ral_bridge.SourceResolver(
-            self.source_cache, target_device=target_dev,
+            self.source_cache, target_device=target,
             mode=self.settings.operating_mode,
             max_watts=(self.settings.max_watts or None),
             store=getattr(self, "profile_store", None))
@@ -596,6 +602,7 @@ class TravelReadyGUI:
             on_restore_backup=self._on_restore_backup_by_id,
             on_open_doctor=self._show_doctor,
             on_open_classification=self._show_classification_manager,
+            on_open_settings=self._open_settings,
             on_section_changed=self._on_shell_section_changed,
             on_sync_all_sources=self._on_sync_all_sources,
             on_profile_selected=self._on_shell_profile_selected,
@@ -1177,7 +1184,9 @@ class TravelReadyGUI:
             f"Frozen executable: {'yes' if apppaths.is_frozen() else 'no'}",
             f"Data folder: {redact_paths(str(apppaths.data_dir()))}",
             f"Library: {redact_paths(str(self._library_path()))}",
-            f"Target device: {TARGET_DEVICE}",
+            f"Device: {self.device.name} ({self.device.origin}: {self.device.reason})",
+            f"{SOURCE_NAME} sync: "
+            f"{'on' if preferences.rogallylife_sync_allowed() else 'off'}",
             f"Operating mode: {self.settings.operating_mode}",
             f"Games in library: {len(self.entries)} "
             f"({len(self.identities)} games, {len(self.state.non_games)} other)",
@@ -1392,6 +1401,15 @@ class TravelReadyGUI:
             on_refresh_hardware=self.refresh_hardware_context,
             compact=True,
         )
+        # Which device recommendations are judged against: every status badge
+        # in a plan depends on it.
+        device_bar = ttk.Frame(parent)
+        device_bar.pack(fill="x", pady=(0, 6))
+        ttk.Button(device_bar, text="Change device…",
+                   command=self._open_settings).pack(side="right", padx=3)
+        self.device_label = ttk.Label(device_bar, text=self._device_summary(),
+                                      font=SUB_FONT, wraplength=440, justify="left")
+        self.device_label.pack(side="left", fill="x", expand=True)
         view.pack(fill="both", expand=True)
         self.desktop_opt_view = view
         self.source_label = view.source_label
@@ -1411,10 +1429,44 @@ class TravelReadyGUI:
     def _update_source_label(self) -> None:
         stats = self.source_cache.stats()
         last = stats["last_sync"][:10] if stats["last_sync"] else "never synced"
-        msg = f"{SOURCE_NAME}: {stats['files']} games, {last}"
+        sync = "" if preferences.rogallylife_sync_allowed() else " · sync off"
+        msg = f"{SOURCE_NAME}: {stats['files']} games, {last}{sync}"
         self.source_label.configure(text=msg)
         if hasattr(self, "handheld_opt_view"):
             self.handheld_opt_view.source_label.configure(text=msg)
+
+    def _device_summary(self) -> str:
+        """``Device: ROG Ally X · Ryzen Z1 Extreme · 24 GB · on battery``."""
+        parts = [f"Device: {self.device.name}"]
+        spec = self.environment.device
+        if spec is not None:
+            if spec.cpu:
+                parts.append(spec.cpu.replace("AMD ", "").split(" w/")[0])
+            if spec.ram_installed_gb:
+                parts.append(f"{spec.ram_installed_gb:g} GB")
+            if spec.power_source == device_mod.POWER_BATTERY:
+                parts.append("on battery")
+            elif spec.power_source == device_mod.POWER_AC:
+                parts.append("plugged in")
+        if self.device.origin in ("override", "environment"):
+            parts.append("chosen in Settings")
+        if self.device.device_class == DEVICE_UNKNOWN:
+            parts.append("reference only")
+        return " · ".join(parts)
+
+    def _set_device(self, device_class: str) -> None:
+        """Store the device choice ('' = detect) and re-judge every plan."""
+        preferences.set_device_override(device_class)
+        env = self.environment
+        self.device = device_mod.resolve_device(
+            spec=env.device if env.device is not None else device_mod.DeviceSpec())
+        self.resolver = self._build_resolver()
+        self.current_plan = None
+        if hasattr(self, "apply_button"):
+            self.apply_button.configure(state="disabled")
+        if hasattr(self, "device_label"):
+            self.device_label.configure(text=self._device_summary())
+        self._log(f"Device: {self.device.name} ({self.device.reason})")
 
     def _on_mode_changed(self) -> None:
         self.settings.operating_mode = self.mode_var.get()
@@ -1431,13 +1483,29 @@ class TravelReadyGUI:
         The stop event reaches ``sync`` itself, so Cancel stops the run at its
         next checkpoint instead of merely greying out a button; the deadline
         means an unresponsive source ends the run rather than the session.
+
+        Nothing is requested while ROG Ally Life sync is off; the button then
+        explains why and where to change it.
         """
+        if not preferences.rogallylife_sync_allowed():
+            messagebox.showinfo(
+                f"{SOURCE_NAME} sync is off",
+                f"GameReady does not download from {SOURCE_NAME} until you record "
+                f"that you have permission to.\n\nThe site asks automated agents not "
+                f"to reuse its content, says it depends on direct visits, and offers "
+                f"no API or licence.\n\nYou can still open any game's page with "
+                f"'View source'. Recommendations already cached keep working.\n\n"
+                f"To turn sync on after you have permission, use Settings.")
+            self._set_status(f"{SOURCE_NAME} sync is off — nothing was downloaded.")
+            return
+        family = ral_bridge.reference_family_for(self.device.device_class)
+
         def work() -> None:
             try:
                 cache = ProfileCache()
                 report = ral_sync.sync(
                     RogAllyLifeClient(), cache,
-                    device_family=ral_bridge.family_for_device(TARGET_DEVICE),
+                    device_family=family,
                     # Stages go to the status line as well as the log, so the
                     # window says what it is doing rather than only "Updating…".
                     progress=lambda m: self.ui_queue.put(("stage", m)),
@@ -1466,6 +1534,10 @@ class TravelReadyGUI:
         self.state.source_synced(report)
         self._update_source_label()
 
+        if getattr(report, "not_permitted", False):
+            # Sync was turned off between the click and the run.
+            self._set_status(f"{SOURCE_NAME} sync is off — nothing was downloaded.")
+            return
         if report.blocked:
             messagebox.showwarning(
                 f"{SOURCE_NAME} unreachable",
@@ -2870,10 +2942,18 @@ class TravelReadyGUI:
                         values=(row.get("finished_at", ""), row.get("status", ""),
                                 row.get("outcome", "")))
 
+    def _device_choices(self) -> List[tuple]:
+        """``(label, device class)`` pairs for the device chooser; '' = detect."""
+        spec = self.environment.device
+        detected = device_mod.classify(spec) if spec is not None else None
+        auto = (f"Automatic: {detected.name}" if detected is not None
+                else "Automatic")
+        return [(auto, "")] + [(device_name(d), d) for d in KNOWN_DEVICES]
+
     def _open_settings(self) -> None:
         window = tk.Toplevel(self.root)
         window.title("Settings")
-        window.geometry(self._fit("560x420"))
+        window.geometry(self._fit("640x600"))
         self._style_dialog(window)
         frame = ttk.Frame(window, padding=20)
         frame.pack(fill="both", expand=True)
@@ -2884,6 +2964,12 @@ class TravelReadyGUI:
         cleanup = tk.BooleanVar(value=self.settings.cleanup_after_test)
         confirm = tk.BooleanVar(value=self.settings.confirm_manual)
         layout_mode = tk.StringVar(value=self.settings.layout_mode)
+        prefs = preferences.Preferences.load()
+        choices = self._device_choices()
+        current_label = next((label for label, value in choices
+                              if value == prefs.device_override), choices[0][0])
+        device_var = tk.StringVar(value=current_label)
+        sync_var = tk.BooleanVar(value=prefs.rogallylife_sync_allowed)
 
         ttk.Label(frame, text="A pass goes stale after (days)").grid(row=0, column=0,
                                                                     sticky="w", pady=8)
@@ -2904,6 +2990,15 @@ class TravelReadyGUI:
         ttk.Combobox(frame, textvariable=layout_mode, state="readonly", width=12,
                      values=("auto", "handheld", "desktop")).grid(row=5, column=1, sticky="w")
 
+        ttk.Label(frame, text="This device").grid(row=6, column=0, sticky="w", pady=8)
+        ttk.Combobox(frame, textvariable=device_var, state="readonly", width=40,
+                     values=[label for label, _ in choices]).grid(row=6, column=1,
+                                                                  sticky="w")
+        ttk.Checkbutton(
+            frame, text=f"Allow downloading from {SOURCE_NAME} (only with the site's "
+                        f"permission)",
+            variable=sync_var).grid(row=7, column=0, columnspan=2, sticky="w", pady=8)
+
         def save() -> None:
             self.settings.stale_days = int(stale.get())
             self.settings.smoke_duration = float(smoke.get())
@@ -2915,17 +3010,35 @@ class TravelReadyGUI:
                 self.layout_mode_var.set(self.settings.layout_mode)
             self.settings.save()
             self._apply_responsive_mode()
+
+            chosen = dict(choices).get(device_var.get(), "")
+            if chosen != prefs.device_override:
+                self._set_device(chosen)
+
+            allow = bool(sync_var.get())
+            if allow != prefs.rogallylife_sync_allowed:
+                if allow and not messagebox.askyesno(
+                        f"Allow {SOURCE_NAME} sync?",
+                        f"Turn this on only if {SOURCE_NAME} has given you permission "
+                        f"to download its recommendations.\n\nIts robots.txt asks "
+                        f"automated agents not to reuse its content, and it offers no "
+                        f"API or licence.\n\nDo you have permission?", parent=window):
+                    allow = False
+                if allow != prefs.rogallylife_sync_allowed:
+                    preferences.set_rogallylife_sync(allow, note="set in Settings")
+                    self._update_source_label()
+                    self._log(f"{SOURCE_NAME} sync turned {'on' if allow else 'off'}.")
             self._refresh()
             window.destroy()
 
         buttons = ttk.Frame(frame)
-        buttons.grid(row=7, column=0, columnspan=2, pady=20, sticky="e")
+        buttons.grid(row=9, column=0, columnspan=2, pady=20, sticky="e")
         ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right", padx=6)
         ttk.Button(buttons, text="Save", style="Accent.TButton",
                    command=save).pack(side="right")
 
         io_frame = ttk.Frame(frame)
-        io_frame.grid(row=6, column=0, columnspan=2, sticky="w", pady=12)
+        io_frame.grid(row=8, column=0, columnspan=2, sticky="w", pady=12)
         ttk.Button(io_frame, text="Import games…",
                    command=self._on_import).pack(side="left", padx=4)
         ttk.Button(io_frame, text="Export library…",

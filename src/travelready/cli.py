@@ -16,6 +16,8 @@ Commands
 ``settings dry-run``  print the exact diff a write would produce
 ``settings apply``    apply approved SAFE changes (asks first unless --yes)
 ``settings restore``  restore a configuration backup
+``settings permission``  show or record whether ROG Ally Life may be synced
+``device``            which device this is, and how GameReady decided
 ``profile-template``  emit a blank ROG Ally Life profile to fill in
 ``profile-import``    validate and install a profile
 """
@@ -29,9 +31,9 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import (
-    __version__, classification, discovery, doctor as doctor_mod, environment,
-    history, identity as identity_mod, launch_tester as lt, launchers, preparation,
-    prepare_run, readiness,
+    __version__, classification, device as device_mod, discovery,
+    doctor as doctor_mod, environment, history, identity as identity_mod,
+    launch_tester as lt, launchers, preferences, preparation, prepare_run, readiness,
 )
 from .benchmark import (  # noqa: F401
     collectors as _benchmark_collectors,
@@ -51,7 +53,9 @@ from .library import (
 from .optimiser import diff as opt_diff
 from .optimiser import profiles as opt_profiles
 from .optimiser import transaction as opt_tx
-from .optimiser.model import TARGET_DEVICE
+from .optimiser.model import (
+    DEVICE_UNKNOWN, KNOWN_DEVICES, TARGET_DEVICE, device_name,
+)
 from .optimiser.rogallylife import SOURCE_BASE, SOURCE_NAME
 from .optimiser.rogallylife import bridge as ral_bridge
 from .optimiser.rogallylife import capability as ral_capability
@@ -460,22 +464,41 @@ def _entry_for(args) -> Optional[GameEntry]:
     return partial[0]
 
 
+def _device_for(args) -> str:
+    """The device class to plan for: ``--device`` when given, else the device
+    this is running on (saved choice, then detection, then unknown)."""
+    chosen = str(getattr(args, "device", "") or "").strip().lower()
+    if chosen and chosen != "auto":
+        return chosen
+    return device_mod.current_device_class()
+
+
 def _resolver(args) -> ral_bridge.SourceResolver:
     return ral_bridge.SourceResolver(
         ProfileCache(),
-        target_device=TARGET_DEVICE,
+        target_device=_device_for(args),
         mode=getattr(args, "mode", None) or MODE_BALANCED,
         max_watts=getattr(args, "max_watts", None),
     )
 
 
+def _no_cache_hint() -> str:
+    """What to suggest when nothing is cached, given the sync decision."""
+    return preferences.rogallylife_sync_hint()
+
+
 def cmd_settings_update(args) -> int:
     """Refresh the local ROG Ally Life cache and report what changed."""
+    if not preferences.rogallylife_sync_allowed():
+        from .optimiser.rogallylife.client import NOT_PERMITTED_MESSAGE
+
+        print(NOT_PERMITTED_MESSAGE, file=sys.stderr)
+        return 4
     cache = ProfileCache()
     client = RogAllyLifeClient(delay=args.delay)
     report = ral_sync.sync(
         client, cache,
-        device_family=ral_bridge.family_for_device(TARGET_DEVICE),
+        device_family=ral_bridge.reference_family_for(_device_for(args)),
         titles=args.game or None, force=args.force, limit=args.limit,
         progress=_progress if args.verbose else None,
     )
@@ -527,9 +550,8 @@ def cmd_settings_coverage(args) -> int:
         report = ral_coverage.build_report(entries, _resolver(args),
                                            mode=getattr(args, "mode", None))
     else:
-        print("The ROG Ally Life cache is empty - matching against the observed "
-              "post-title list instead.\nRun 'travelready settings update' to fetch "
-              "the real recommendations.\n", file=sys.stderr)
+        print("The ROG Ally Life cache is empty — matching against the observed "
+              f"post-title list instead.\n{_no_cache_hint()}\n", file=sys.stderr)
         report = ral_coverage.title_only_report(entries)
     print(report.describe(detail=args.detail))
     return 0
@@ -602,7 +624,7 @@ def cmd_settings_show(args) -> int:
         cache = ProfileCache()
         print(f"\nCached {SOURCE_NAME} games: {len(cache.index.entries)}"
               f"   locally imported profiles: {len(store)}")
-        print("Run 'travelready settings update' to refresh the cache.")
+        print(_no_cache_hint())
         print(f"Look it up at: {opt_profiles.rog_ally_life_search_url(entry.name)}")
     return 0
 
@@ -692,8 +714,69 @@ def cmd_settings_restore(args) -> int:
     return 0
 
 
+def cmd_settings_permission(args) -> int:
+    """Show or record whether GameReady may download from ROG Ally Life."""
+    if args.allow and args.deny:
+        print("Choose one of --allow or --deny.", file=sys.stderr)
+        return 2
+    if args.allow or args.deny:
+        prefs = preferences.set_rogallylife_sync(bool(args.allow), args.note or "")
+    else:
+        prefs = preferences.Preferences.load()
+    state = "ON" if prefs.rogallylife_sync_allowed else "OFF"
+    print(f"{SOURCE_NAME} sync: {state}")
+    if prefs.rogallylife_decided_at:
+        print(f"  decided   {prefs.rogallylife_decided_at}")
+    if prefs.rogallylife_note:
+        print(f"  note      {prefs.rogallylife_note}")
+    if not prefs.rogallylife_sync_allowed:
+        print()
+        print("GameReady does not contact rogallylife.com while sync is off. Cached")
+        print("recommendations still work, and 'Open the page' still opens the site")
+        print("in your browser. Turn sync on only once you have the site's permission:")
+        print("  travelready settings permission --allow --note \"<who agreed, when>\"")
+    return 0
+
+
+def cmd_device(args) -> int:
+    """Which device this is, and how GameReady decided."""
+    if args.set and args.auto:
+        print("Choose one of --set or --auto.", file=sys.stderr)
+        return 2
+    if args.set:
+        if args.set not in KNOWN_DEVICES:
+            print(f"Unknown device '{args.set}'. Choose one of: "
+                  f"{', '.join(KNOWN_DEVICES)}.", file=sys.stderr)
+            return 2
+        preferences.set_device_override(args.set)
+        print(f"Device set to {device_name(args.set)}. Use --auto to return to detection.")
+    elif args.auto:
+        preferences.set_device_override("")
+        print("Device detection restored.")
+    spec = device_mod.current_spec()
+    chosen = device_mod.resolve_device(spec=spec)
+    if args.json:
+        print(json.dumps({"device_class": chosen.device_class, "origin": chosen.origin,
+                          "reason": chosen.reason, "detected": device_mod.classify(spec).device_class,
+                          "spec": spec.to_dict()}, indent=2))
+        return 0
+    print(device_mod.describe(spec, chosen))
+    detected = device_mod.classify(spec)
+    if chosen.origin != "detected" and detected.device_class != chosen.device_class:
+        print(f"\nDetection alone would say: {detected.name} — {detected.reason}")
+    if chosen.device_class == DEVICE_UNKNOWN:
+        print("\nRecommendations are shown for reference only on an unrecognised device.")
+        print(f"If this is one of the supported handhelds, choose it: "
+              f"travelready device --set <{'|'.join(KNOWN_DEVICES)}>")
+    return 0
+
+
 def cmd_profile_template(args) -> int:
-    print(json.dumps(opt_profiles.blank_profile_template(args.game, args.device), indent=2))
+    device = args.device
+    if not device:
+        current = device_mod.current_device_class()
+        device = current if current in KNOWN_DEVICES else TARGET_DEVICE
+    print(json.dumps(opt_profiles.blank_profile_template(args.game, device), indent=2))
     print(f"\n# Fill in from {opt_profiles.rog_ally_life_search_url(args.game)}",
           file=sys.stderr)
     return 0
@@ -740,6 +823,13 @@ def build_parser() -> argparse.ArgumentParser:
     def add_filters(p):
         p.add_argument("--launcher", choices=LAUNCHERS)
         p.add_argument("--name", help="substring match on the game name")
+
+    p = sub.add_parser("device", help="which device this is, and how GameReady decided")
+    p.add_argument("--set", metavar="CLASS",
+                   help=f"choose the device yourself ({', '.join(KNOWN_DEVICES)})")
+    p.add_argument("--auto", action="store_true", help="return to automatic detection")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_device)
 
     p = sub.add_parser("scan", help="discover installed games")
     p.add_argument("--sources", nargs="*", choices=list(discovery.AUTO_SCAN_SOURCES))
@@ -842,6 +932,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="which published profile to prefer")
         p_.add_argument("--max-watts", type=int,
                         help="never choose a profile above this wattage")
+        p_.add_argument("--device", choices=["auto", *KNOWN_DEVICES, DEVICE_UNKNOWN],
+                        default="auto",
+                        help="plan for this device instead of the one detected")
 
     sp = ssub.add_parser("show", help="current vs recommended (read-only)")
     sp.add_argument("game")
@@ -899,9 +992,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--yes", action="store_true")
     sp.set_defaults(func=cmd_settings_restore)
 
+    sp = ssub.add_parser("permission",
+                         help=f"show or record whether {SOURCE_NAME} may be synced (off by default)")
+    sp.add_argument("--allow", action="store_true",
+                    help="record that you have permission to sync from the site")
+    sp.add_argument("--deny", action="store_true", help="turn sync off again")
+    sp.add_argument("--note", help="who gave permission and when, for your records")
+    sp.set_defaults(func=cmd_settings_permission)
+
     p = sub.add_parser("profile-template", help="blank ROG Ally Life profile")
     p.add_argument("game")
-    p.add_argument("--device", default=TARGET_DEVICE)
+    p.add_argument("--device", choices=list(KNOWN_DEVICES),
+                   help="device the page is for (default: this device if recognised)")
     p.set_defaults(func=cmd_profile_template)
 
     p = sub.add_parser("profile-import", help="validate and install a profile")
