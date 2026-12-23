@@ -7,7 +7,7 @@ actions come from a :class:`~travelready.ui.model.Backend`.
 from __future__ import annotations
 
 import tkinter as tk
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from .gamepad import GamepadPoller
@@ -26,7 +26,7 @@ _PILL = {
 }
 
 _HINTS = {
-    "trip": "D-pad  Move      A  Open      X  Prepare      LB / RB  Change screen",
+    "trip": "D-pad  Move      A  Open      LB / RB  Change screen",
     "games": "D-pad  Move      A  Open      LB / RB  Change screen",
     "settings": "D-pad  Move      A  Select      LB / RB  Change screen",
     "game": "D-pad  Move      A  Select      B  Back",
@@ -71,6 +71,8 @@ class HandheldApp(tk.Frame):
         self._overlay_kind = ""
         self._before_overlay: Optional[str] = None
         self._on_cancel: Optional[Callable[[], None]] = None
+        self._next: Optional[Callable[[], None]] = None   # the Trip screen's main action
+        self._next_text = ""
 
         self.top = tk.Frame(self, bg=THEME.bg_sidebar, padx=px(self, 12), pady=px(self, 6))
         self.top.pack(side="top", fill="x")
@@ -112,7 +114,8 @@ class HandheldApp(tk.Frame):
                 self.show(self._came_from)
         elif self._overlay is None:
             if button == "X" and self.screen == "trip":
-                self._run(self.backend.prepare)
+                if self._next is not None:
+                    self._next()
             elif button in ("LB", "RB"):
                 order = [key for key, _ in SECTIONS]
                 here = self._came_from if self.screen == "game" else self.screen
@@ -194,17 +197,22 @@ class HandheldApp(tk.Frame):
         self._items = []
         if self._overlay is None:
             self.focused = None
-        self.top_date: Optional[Button] = None
         self._build_top()
         default = getattr(self, f"_build_{self.screen}")()
         wanted = next((i for i in self._items if i.key == keep), default)
         if self._overlay is None:
-            self.hints.configure(text=_HINTS[self.screen])
+            self.hints.configure(text=self._hint())
             self.set_focus(wanted)
         else:
             self._overlay.lift()
             self.hints.lift()
         self.update_idletasks()
+
+    def _hint(self) -> str:
+        hint = _HINTS[self.screen]
+        if self.screen == "trip" and self._next is not None:
+            hint = hint.replace("LB / RB", f"X  {self._next_text}      LB / RB")
+        return hint
 
     def item(self, key: str):
         """The control with this key on the current screen or dialog."""
@@ -236,8 +244,8 @@ class HandheldApp(tk.Frame):
             self._button(self.top, text, lambda k=key: self.show(k), f"tab:{key}",
                          selected=key == here).pack(side="left", padx=(0, px(self, 6)))
         back = self.backend.trip().return_date
-        self.top_date = self._button(self.top, f"Back on {_day(back)}", self._pick_date, "date")
-        self.top_date.pack(side="right")
+        self._button(self.top, f"Back on {_day(back)}" if back else "Set return date",
+                     self._pick_date, "date").pack(side="right")
 
     def _build_trip(self):
         trip = self.backend.trip()
@@ -248,8 +256,10 @@ class HandheldApp(tk.Frame):
             text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, None)
         else:
             text = f"Ready until {_day(trip.ready_until)}" if trip.ready_until else "Ready"
-            command = lambda: None
-        main = self._button(self.body, text, command, "main", primary=True, height=64)
+            command = None          # nothing to do: A and X start nothing
+        self._next, self._next_text = command, text
+        main = self._button(self.body, text, command or (lambda: None), "main", primary=True,
+                            height=64)
         main.pack(fill="x", pady=(0, px(self, 10)))
         games = sorted(trip.games, key=lambda g: (g.status, g.name.casefold()))
         self._game_list(games, "trip")
@@ -306,7 +316,7 @@ class HandheldApp(tk.Frame):
         fg, bg = _PILL[game.status]
         wrapped(offline, game.badge, fg=fg, bg=bg, font=BOLD, padx=px(self, 8),
                 pady=px(self, 4)).pack(fill="x")
-        wrapped(offline, game.explanation).pack(fill="x", pady=px(self, 10))
+        wrapped(offline, game.explanation or game.reason).pack(fill="x", pady=px(self, 10))
         rehearse = self._button(offline, "Rehearse offline",
                                 lambda: self._run(self.backend.rehearse, game.id), "rehearse")
         rehearse.pack(fill="x", side="bottom")
@@ -318,40 +328,52 @@ class HandheldApp(tk.Frame):
         actions = tk.Frame(card, bg=THEME.bg_surface)
         actions.pack(side="bottom", fill="x")
         blocked = bool(settings.blocked_reason)
-        if not blocked and settings.can_apply:
+        apply = settings.writes_something
+        if apply:
             self._button(actions, "Apply", lambda: self._run(self.backend.apply, game.id), "apply",
                          primary=True).pack(side="left", fill="x", expand=True)
         if settings.can_undo:
             self._button(actions, "Undo", lambda: self._run(self.backend.undo, game.id),
-                         "undo").pack(side="left", fill="x", expand=not settings.can_apply or blocked,
+                         "undo").pack(side="left", fill="x", expand=not apply,
                                       padx=(px(self, 6), 0))
+        for text in (settings.advice, settings.source):
+            if text:
+                wrapped(card, text, fg=THEME.text_secondary).pack(
+                    side="bottom", fill="x", pady=px(self, 2))
         if blocked:
             wrapped(card, settings.blocked_reason, fg=THEME.warning, font=BOLD).pack(
-                fill="x", pady=(px(self, 10), px(self, 4)))
-            wrapped(card, settings.advice).pack(fill="x")
-            return rehearse
-        if settings.source:
-            wrapped(card, settings.source, fg=THEME.text_secondary).pack(
-                side="bottom", fill="x", pady=px(self, 4))
-        header = RowList(card, [(("Setting", THEME.text_secondary, None),
-                                 ("Current", THEME.text_secondary, None),
-                                 ("", THEME.text_secondary, None),
-                                 ("New", THEME.text_secondary, None))],
-                         columns=(0.0, 0.42, 0.66, 0.72), key="table-head", height=28)
+                fill="x", pady=(px(self, 8), 0))
+        self._settings_table(card, settings, blocked)
+        return rehearse
+
+    def _settings_table(self, card, settings, blocked: bool) -> None:
+        columns = (0.0, 0.34, 0.50, 0.56, 0.74)
+        muted = THEME.text_secondary
+        header = RowList(card, [tuple((t, muted, None)
+                                      for t in ("Setting", "Current", "", "New", ""))],
+                         columns=columns, key="table-head", height=28)
         header.configure(takefocus=0, height=header.row_h + 2 * RING)
         header.pack(fill="x", pady=(px(self, 8), 0))
-        rows = [((r.name, THEME.text_primary, None), (r.current, THEME.text_secondary, None),
-                 ("→", THEME.text_secondary, None), (r.new, THEME.text_primary, None))
-                for r in settings.rows]
-        table = RowList(card, rows, columns=(0.0, 0.42, 0.66, 0.72), key="table", height=28,
-                        index=self._indexes.get("table", 0), empty="No settings to change.")
+        rows = []
+        for r in settings.rows:
+            menu = blocked or not r.applicable
+            rows.append((
+                (r.name, THEME.text_primary, None),
+                (r.current if r.current is not None else "\u2014", muted, None),
+                ("\u2192" if r.changed else "", muted, None),
+                (r.new, THEME.text_primary, None),
+                ("In game menu" if menu else "", THEME.warning, None),
+            ))
+        table = RowList(card, rows, columns=columns, key="table", height=28,
+                        index=self._indexes.get("table", 0),
+                        empty="Looking up settings\u2026" if settings.loading
+                        else "No settings to change.")
         table.pack(fill="both", expand=True)
         self.update_idletasks()
         if table.overflows:
             self._items.append(table)     # reachable only when there is something to scroll
         else:
             table.configure(takefocus=0)
-        return rehearse
 
     def _build_settings(self):
         data = self.backend.app_settings()
@@ -452,7 +474,7 @@ class HandheldApp(tk.Frame):
         self._overlay.destroy()
         self._overlay, self._overlay_items, self._overlay_kind = None, [], ""
         self.focused = None
-        self.hints.configure(text=_HINTS[self.screen])
+        self.hints.configure(text=self._hint())
         wanted = next((i for i in self._items if i.key == self._before_overlay), None)
         self.set_focus(wanted or (self._items[0] if self._items else None))
         if then:
@@ -471,14 +493,15 @@ class HandheldApp(tk.Frame):
         self.set_focus(self._overlay_items[0])
 
     def _pick_date(self) -> None:
-        current = self.backend.trip().return_date
+        today = date.today()
+        current = max(self.backend.trip().return_date or today, today)
         card = self._open_overlay("dialog", "When are you back?")
         shown = label(card, "", font=TITLE, anchor="center")
         shown.pack(fill="x")
         chosen = [current]
 
         def shift(days: int) -> None:
-            chosen[0] += timedelta(days=days)
+            chosen[0] = max(today, chosen[0] + timedelta(days=days))
             shown.configure(text=f"{chosen[0]:%A} {_day(chosen[0])} {chosen[0].year}")
 
         shift(0)

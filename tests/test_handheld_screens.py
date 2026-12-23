@@ -5,6 +5,8 @@ Opens real windows; skipped without a display.
 from __future__ import annotations
 
 import time
+from dataclasses import replace
+from datetime import date, timedelta
 
 import pytest
 
@@ -209,3 +211,149 @@ def test_150_games_stay_quick_and_the_last_one_opens():
         assert app.item("games").index == 149       # the place is remembered
     finally:
         root.destroy()
+
+
+def _texts(app):
+    """Every string shown on the current screen, labels and list cells."""
+    found, todo = [], [app]
+    while todo:
+        widget = todo.pop()
+        todo.extend(widget.winfo_children())
+        if isinstance(widget, (tk.Label, tk.Button)):
+            found.append(widget.cget("text"))
+        elif isinstance(widget, tk.Canvas):
+            found += [cell[0] for row in widget.rows for cell in row]
+    return found
+
+
+def _trip(backend, **changes):
+    real = type(backend).trip
+    backend.trip = lambda: replace(real(backend), **changes)
+
+
+@pytest.mark.parametrize("step, call", [("prepare", ("prepare",)),
+                                        ("rehearse", ("rehearse", None)),
+                                        ("ready", None)])
+def test_x_does_exactly_what_the_main_button_does(ui, step, call):
+    app, backend = ui
+    _trip(backend, next_step=step)
+    app.refresh()
+    words = app.item("main").text
+    hint = app.hints.cget("text")
+    assert (f"X  {words}" in hint) if call else ("X  " not in hint)
+    for button in ("X", "A"):
+        backend.calls.clear()
+        app.set_focus(app.item("main"))
+        app.press(button)
+        assert backend.calls == ([call] if call else []), button
+        if app._overlay is not None:
+            app.press("A")
+
+
+def test_a_trip_without_a_return_date(ui):
+    app, backend = ui
+    backend.return_date = None
+    app.refresh()
+    assert app.item("date").text == "Set return date"
+    app.set_focus(app.item("date"))
+    app.press("A")
+    steer(app, "dialog:Save")
+    app.press("A")
+    assert backend.calls[-1] == ("set_return_date", date.today())
+
+
+@pytest.mark.parametrize("saved", [date.today(), date.today() - timedelta(days=30)])
+def test_the_return_date_cannot_be_in_the_past(ui, saved):
+    app, backend = ui
+    backend.return_date = saved
+    app.refresh()
+    app.set_focus(app.item("date"))
+    app.press("A")
+    for key in ("dialog:− 1 week", "dialog:− 1 day"):
+        app.set_focus(app.item(key))
+        app.press("A")
+    app.set_focus(app.item("dialog:Save"))
+    app.press("A")
+    assert backend.calls[-1] == ("set_return_date", date.today())
+
+
+def _game(backend, *rows, **changes):
+    from travelready.ui.model import GamePage, GameSettings
+
+    real = type(backend).game_page
+
+    def page(game_id):
+        game = real(backend, game_id).game
+        return GamePage(game, GameSettings("balanced", tuple(rows), **changes))
+
+    backend.game_page = page
+
+
+def test_rows_say_what_the_app_writes_and_what_the_menu_needs(ui):
+    from travelready.ui.model import Setting
+
+    app, backend = ui
+    _game(backend, Setting("Shadows", "Ultra", "Medium"),
+          Setting("Ray tracing", None, "Off", applicable=False),
+          Setting("Textures", "High", "High", changed=False))
+    app.show("game", "g0")
+    table = next(w for w in _walk(app) if getattr(w, "key", "") == "table")
+    cells = [[c[0] for c in row] for row in table.rows]
+    assert cells == [["Shadows", "Ultra", "→", "Medium", ""],
+                     ["Ray tracing", "—", "→", "Off", "In game menu"],
+                     ["Textures", "High", "", "High", ""]]
+    assert app.item("apply")
+
+
+@pytest.mark.parametrize("row", [dict(applicable=False), dict(changed=False)])
+def test_apply_is_not_offered_when_nothing_would_be_written(ui, row):
+    from travelready.ui.model import Setting
+
+    app, backend = ui
+    _game(backend, Setting("Shadows", "Ultra", "Medium", **row), can_apply=True)
+    app.show("game", "g0")
+    assert not [i for i in app._items if i.key == "apply"]
+
+
+def test_blocked_game_shows_the_table_under_the_reason(ui):
+    app, _ = ui
+    app.show("game", "g1")
+    table = next(w for w in _walk(app) if getattr(w, "key", "") == "table")
+    assert len(table.rows) > 3
+    assert {row[-1][0] for row in table.rows} == {"In game menu"}
+    reason = app.backend.game_page("g1").settings.blocked_reason
+    assert reason in _texts(app)
+
+
+def test_settings_still_being_looked_up(ui):
+    app, backend = ui
+    _game(backend, loading=True)
+    app.show("game", "g0")
+    assert "Looking up settings…" in _texts(app) + [
+        w.empty for w in _walk(app) if getattr(w, "key", "") == "table"]
+    assert not [i for i in app._items if i.key == "apply"]
+
+
+def test_a_long_reason_stays_out_of_the_badge(ui):
+    from travelready.ui.model import Game, Status
+
+    long = "The 30-day window ends 09 Jan 2027, before you are back."
+    game = Game("g", "Name", "EA", Status.NEEDS_YOU, long)
+    assert game.badge == "Needs you"
+    app, backend = ui
+    real = type(backend).game_page
+    backend.game_page = lambda i: replace(real(backend, i), game=game)
+    app.show("game", "g0")
+    assert long in _texts(app)          # with no explanation, the sentence still shows
+
+
+def test_only_the_source_the_engine_uses_has_a_switch(ui):
+    app, _ = ui
+    app.show("settings")
+    assert [i.key for i in app._items if i.key.startswith("source:")] == ["source:deckverified"]
+
+
+def _walk(widget):
+    for child in widget.winfo_children():
+        yield child
+        yield from _walk(child)

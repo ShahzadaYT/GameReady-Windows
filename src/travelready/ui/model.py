@@ -34,26 +34,30 @@ STATUS_TEXT = {
 }
 
 
+BADGE_REASON = 28
+
+
 @dataclass(frozen=True)
 class Game:
     id: str
     name: str
     store: str
     status: Status
-    reason: str = ""        # shown after "Needs you: "
-    explanation: str = ""   # one plain sentence for the game page
+    reason: str = ""        # a few words, shown after "Needs you: "
+    explanation: str = ""   # the full sentence, for the game page
 
     @property
     def badge(self) -> str:
         text = STATUS_TEXT[self.status]
-        if self.status is Status.NEEDS_YOU and self.reason:
+        # A sentence does not fit a badge; the game page shows it instead.
+        if self.status is Status.NEEDS_YOU and 0 < len(self.reason) <= BADGE_REASON:
             return f"{text}: {self.reason}"
         return text
 
 
 @dataclass(frozen=True)
 class Trip:
-    return_date: date
+    return_date: Optional[date]         # None: not set yet
     games: Tuple[Game, ...]
     next_step: str                      # "prepare" | "rehearse" | "ready"
     count: int = 0                      # games "prepare" would launch
@@ -63,8 +67,10 @@ class Trip:
 @dataclass(frozen=True)
 class Setting:
     name: str
-    current: str
+    current: Optional[str]              # None: not known
     new: str
+    applicable: bool = True             # False: only the game's menu can change it
+    changed: bool = True                # False: it already is the new value
 
 
 @dataclass(frozen=True)
@@ -73,9 +79,15 @@ class GameSettings:
     rows: Tuple[Setting, ...] = ()
     source: str = ""                    # "Estimate, not tested on this game"
     blocked_reason: str = ""            # non-empty: the app may not edit this game
-    advice: str = ""                    # what to change in the game's menu
+    advice: str = ""                    # anything else to change in the game's menu
     can_apply: bool = True
     can_undo: bool = False
+    loading: bool = False               # still being looked up; refresh() when it arrives
+
+    @property
+    def writes_something(self) -> bool:
+        return (self.can_apply and not self.blocked_reason and not self.loading
+                and any(r.applicable and r.changed for r in self.rows))
 
 
 @dataclass(frozen=True)

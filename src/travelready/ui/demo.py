@@ -49,7 +49,7 @@ class DemoBackend:
         self.presets = {}
         self.default_preset = "balanced"
         self.applied = set()
-        self.sources = {"deckverified": True, "steamdeckhq": False}
+        self.sources = {"deckverified": True}
 
     def trip(self) -> Trip:
         waiting = sum(1 for g in self.games if g.reason == "not prepared yet"
@@ -68,21 +68,22 @@ class DemoBackend:
     def game_page(self, game_id: str) -> GamePage:
         game = next(g for g in self.games if g.id == game_id)
         preset = self.presets.get(game_id, self.default_preset)
+        cap = {"battery": "30", "balanced": "40", "performance": "60"}[preset]
+        applied = game_id in self.applied
+        rows = tuple(
+            Setting(name, new if applied and writable else current, new, writable,
+                    current != new and not (applied and writable))
+            for name, current, new, writable in (
+                ("Frame rate limit", "Off", cap, True), ("Upscaling", "Native", "Quality", True),
+                ("Shadows", "Ultra", "Medium", True), ("Volumetric fog", "High", "Low", True),
+                ("Textures", "High", "High", True), ("Motion blur", "On", "Off", True),
+                ("Ray tracing", None, "Off", False)))
         if game.store == "EA":
             settings = GameSettings(
-                preset, blocked_reason="This game uses anti-cheat, so the app never edits its files.",
-                advice="In the game's graphics menu: set the frame rate limit to 40, upscaling to "
-                       "Quality, shadows to Medium, and turn motion blur off.",
+                preset, rows, "Estimate, not tested on this game",
+                blocked_reason="This game uses anti-cheat, so the app never edits its files.",
                 can_apply=False)
         else:
-            cap = {"battery": "30", "balanced": "40", "performance": "60"}[preset]
-            applied = game_id in self.applied
-            rows = tuple(
-                Setting(name, new if applied else current, new) for name, current, new in (
-                    ("Frame rate limit", "Off", cap), ("Upscaling", "Native", "Quality"),
-                    ("Shadows", "Ultra", "Medium"), ("Volumetric fog", "High", "Low"),
-                    ("Textures", "High", "High"), ("Motion blur", "On", "Off"),
-                    ("VSync", "On", "Off")))
             settings = GameSettings(preset, rows, "Estimate, not tested on this game",
                                     can_apply=not applied, can_undo=applied)
         return GamePage(game, settings)
@@ -92,8 +93,7 @@ class DemoBackend:
             "ROG Xbox Ally X",
             (("Steam", "Found"), ("Epic", "Found"), ("Xbox", "Found"), ("EA", "Sign-in needed"),
              ("Ubisoft", "Found"), ("Battle.net", "Found"), ("GOG", "Not installed")),
-            tuple(Source(k, {"deckverified": "Deck Verified", "steamdeckhq": "Steam Deck HQ"}[k], v)
-                  for k, v in self.sources.items()),
+            tuple(Source(k, "Deck Verified", v) for k, v in self.sources.items()),
             tuple(Backup(f"b{i}", g.name, f"{22 - i} Dec, 21:0{i}")
                   for i, g in enumerate(self.games[:6])),
             self.default_preset)
