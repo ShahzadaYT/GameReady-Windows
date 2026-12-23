@@ -25,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Sequence
 
+from . import offline
 from .environment import (
     LAUNCHER_REQUIRED, LIVE_GAME_REQUIRED, PURE_LOGIC, WINDOWS_REQUIRED,
 )
@@ -183,7 +184,8 @@ class LauncherAdapter:
         means signing in and letting it cache entitlements, which is the user's
         account activity, not ours to automate.
         """
-        return None
+        rule = offline.RULES.get(self.launcher)
+        return rule.steps if rule else None
 
     def verification_signal(self, entry: GameEntry) -> CapabilityLevel:
         """Can *this specific game* be verified, given what is known about it?"""
@@ -228,10 +230,6 @@ class SteamAdapter(LauncherAdapter):
         from .discovery import _steam_install_path
 
         return bool(_steam_install_path())
-
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Start Steam online at least once so it caches your licences, "
-                "then Steam > Go Offline before you travel.")
 
 
 class XboxAdapter(LauncherAdapter):
@@ -286,10 +284,6 @@ class XboxAdapter(LauncherAdapter):
         XboxAdapter._installed_cache = (_clock(), bool(apps))
         return bool(apps)
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Launch the game once while online so Xbox refreshes its licence. "
-                "Game Pass titles stop working offline once the licence lapses.")
-
 
 class EAAdapter(LauncherAdapter):
     launcher = "ea"
@@ -316,10 +310,6 @@ class EAAdapter(LauncherAdapter):
 
         return bool(ea_install_dirs())
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Open EA App and sign in while online. EA App must have cached "
-                "your entitlement before it will start a game offline.")
-
 
 class EpicAdapter(LauncherAdapter):
     launcher = "epic"
@@ -343,10 +333,6 @@ class EpicAdapter(LauncherAdapter):
         from pathlib import Path
 
         return Path(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests").is_dir()
-
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Sign in to the Epic launcher while online. Epic needs a recent "
-                "sign-in before it will start games offline.")
 
 
 class UbisoftAdapter(LauncherAdapter):
@@ -390,10 +376,6 @@ class UbisoftAdapter(LauncherAdapter):
             pass
         return False
 
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Open Ubisoft Connect online, then switch it to offline mode "
-                "before you travel.")
-
 
 class GOGAdapter(LauncherAdapter):
     launcher = "gog"
@@ -426,9 +408,8 @@ class BattleNetAdapter(LauncherAdapter):
 
     def capabilities(self) -> LauncherCapabilities:
         caps = super().capabilities()
-        caps.prepare_for_offline = _none(
-            "most Battle.net titles require a live connection and cannot be "
-            "prepared for offline play")
+        caps.prepare_for_offline = _partial(
+            "needs internet unless an offline rehearsal passes")
         return caps
 
     def _detect_installed(self) -> Optional[bool]:
@@ -453,10 +434,6 @@ class BattleNetAdapter(LauncherAdapter):
         except ImportError:
             pass
         return False
-
-    def prepare_for_offline(self, entry: GameEntry) -> Optional[str]:
-        return ("Most Battle.net games require an internet connection to play at "
-                "all. Check the individual title before relying on it offline.")
 
 
 ADAPTERS: Dict[str, LauncherAdapter] = {

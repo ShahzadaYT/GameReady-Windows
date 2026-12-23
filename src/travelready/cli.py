@@ -33,7 +33,7 @@ from typing import List, Optional, Sequence
 from . import (
     __version__, classification, device as device_mod, discovery,
     doctor as doctor_mod, environment, history, identity as identity_mod,
-    launch_tester as lt, launchers, preferences, preparation, prepare_run, readiness,
+    launch_tester as lt, launchers, offline, preferences, preparation, prepare_run, readiness,
 )
 from .benchmark import (  # noqa: F401
     collectors as _benchmark_collectors,
@@ -148,7 +148,7 @@ def cmd_list(args) -> int:
 
 def cmd_status(args) -> int:
     entries = _filtered(_load(args), args)
-    summary = readiness.summarize(entries, args.stale_days)
+    summary = readiness.summarize(entries)
     print(f"Library: {summary['total']} games")
     for state in readiness.STATES:
         if summary.get(state):
@@ -158,7 +158,7 @@ def cmd_status(args) -> int:
         print(f"\n{len(blind)} game(s) cannot be verified automatically:")
         for entry in blind[:20]:
             print(f"  - {entry.name} ({entry.launcher})")
-    print("\nTRAVEL READY" if readiness.is_travel_ready(entries, args.stale_days)
+    print("\nTRAVEL READY" if readiness.is_travel_ready(entries)
           else "\nNOT READY - some games still need attention.")
     return 0
 
@@ -330,7 +330,6 @@ def cmd_prepare(args) -> int:
         cleanup=not args.no_cleanup,
         smoke_duration=args.smoke_duration,
         reverify_ready=args.reverify,
-        stale_days=args.stale_days,
         resume=args.resume,
     )
     if args.resume:
@@ -366,9 +365,34 @@ def cmd_prepare(args) -> int:
     return 0 if run.status == prepare_run.STATUS_COMPLETE else 1
 
 
+def cmd_rehearse(args) -> int:
+    """Start each game with the network off; only this proves offline play."""
+    if environment.network_answers():
+        offline.open_airplane_settings()
+        print("Turn on airplane mode (and unplug any network cable), then run "
+              "'travelready rehearse' again.", file=sys.stderr)
+        return 1
+    identities = _identities(args)
+    if not identities:
+        print("No games in the library. Run 'travelready scan' first.",
+              file=sys.stderr)
+        return 2
+
+    def save_games(_entry=None):
+        by_id = {e.id: e for i in identities for e in i.entries}
+        save_library([by_id.get(e.id, e) for e in _load(args)], _library_path(args))
+
+    state = prepare_run.run_rehearsal(identities, on_progress=print,
+                                      on_game=save_games)
+    if state.halted_reason:
+        print(state.halted_reason, file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_report(args) -> int:
     entries = _filtered(_load(args), args)
-    summary = readiness.summarize(entries, args.stale_days)
+    summary = readiness.summarize(entries)
     resolver = _resolver(args) if args.settings else None
     print("=" * 60)
     print("TRAVELREADY TRIP REPORT")
@@ -378,7 +402,7 @@ def cmd_report(args) -> int:
         print(f"{'Game':<34}{'Launcher':<11}{'Settings':<14}Launch")
         print("-" * 72)
         for entry in sorted(entries, key=lambda e: e.name.lower()):
-            state = readiness.state_of(entry, args.stale_days)
+            state = readiness.state_of(entry)
             launch = "Ready" if state == readiness.STATE_READY else state.title()
             print(f"{entry.name[:33]:<34}{entry.launcher:<11}"
                   f"{readiness.settings_state_of(entry, resolver):<14}{launch}")
@@ -386,7 +410,7 @@ def cmd_report(args) -> int:
         print("Settings and launch readiness are separate: a game with no published")
         print("profile is still ready to travel.")
     for state in readiness.STATES:
-        rows = [e for e in entries if readiness.state_of(e, args.stale_days) == state]
+        rows = [e for e in entries if readiness.state_of(e) == state]
         if not rows:
             continue
         print(f"\n{state} ({len(rows)})")
@@ -395,7 +419,7 @@ def cmd_report(args) -> int:
             line = f"  {entry.name} [{entry.launcher}]"
             hint = readiness.failure_hint(entry)
             print(f"{line}\n      {hint}" if hint else line)
-    print("\n" + ("TRAVEL READY" if readiness.is_travel_ready(entries, args.stale_days)
+    print("\n" + ("TRAVEL READY" if readiness.is_travel_ready(entries)
                   else "NOT READY"))
     return 0
 
@@ -820,6 +844,12 @@ def cmd_profile_list(args) -> int:
 # parser
 # --------------------------------------------------------------------------
 
+def add_trip(p) -> None:
+    p.add_argument("--return-date", help="YYYY-MM-DD you are back; \"\" clears it")
+    p.add_argument("--xbox-offline-since",
+                   help="YYYY-MM-DD you turned on Offline permissions in the Xbox app")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="travelready",
@@ -876,7 +906,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("status", help="readiness dashboard")
     add_filters(p)
-    p.add_argument("--stale-days", type=int, default=readiness.DEFAULT_STALE_DAYS)
+    add_trip(p)
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("test", help="launch and verify games")
@@ -896,7 +926,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="assess only; do not start any game")
     p.add_argument("--no-cleanup", action="store_true",
                    help="leave games running after verifying them")
-    p.add_argument("--stale-days", type=int, default=30)
+    add_trip(p)
     p.add_argument("--smoke-duration", type=float, default=lt.SMOKE_DEFAULT_DURATION,
                    help="seconds a game's window must stay up (a first launch gets at least 90)")
     p.add_argument("--reverify", action="store_true",
@@ -906,9 +936,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-watts", type=int)
     p.set_defaults(func=cmd_prepare)
 
+    p = sub.add_parser("rehearse",
+                       help="start games with airplane mode on to prove they work offline")
+    add_filters(p)
+    add_trip(p)
+    p.set_defaults(func=cmd_rehearse)
+
     p = sub.add_parser("report", help="trip report")
     add_filters(p)
-    p.add_argument("--stale-days", type=int, default=readiness.DEFAULT_STALE_DAYS)
+    add_trip(p)
     p.add_argument("--settings", action="store_true",
                    help="include a ROG Ally Life settings column")
     p.add_argument("--mode", choices=list(OPERATING_MODES), default=MODE_BALANCED)
@@ -1047,6 +1083,12 @@ def _write_utf8() -> None:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     _write_utf8()
     args = build_parser().parse_args(argv)
+    try:
+        offline.set_trip(return_date=getattr(args, "return_date", None),
+                         xbox_offline_since=getattr(args, "xbox_offline_since", None))
+    except ValueError as exc:
+        print(f"Dates are written YYYY-MM-DD: {exc}", file=sys.stderr)
+        return 2
     try:
         return args.func(args)
     except KeyboardInterrupt:

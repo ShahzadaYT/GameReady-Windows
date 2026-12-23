@@ -33,6 +33,7 @@ def dialogs(monkeypatch):
         monkeypatch.setattr(
             gui_app.messagebox, name,
             lambda title, message, _k=kind: shown[_k].append((title, message)))
+    monkeypatch.setattr(gui_app.simpledialog, "askstring", lambda *a, **k: "")
     return shown
 
 
@@ -912,7 +913,7 @@ def test_prepare_lists_the_games_it_will_touch(app, dialogs, monkeypatch):
     app._on_prepare_travel()
 
     assert asked, "the user must be asked before games are started"
-    text = asked[0]
+    text = next(m for m in asked if "•" in m)
     assert "•" in text, "the games must be listed, not just counted"
     assert "more" in text, "a long list must account for the remainder"
 
@@ -926,6 +927,41 @@ def test_declining_the_prepare_preview_starts_nothing(app, monkeypatch):
     app.root.update()
     assert not app._busy
     assert "cancelled" in app.status_label.cget("text").lower()
+
+
+def test_the_return_date_is_asked_before_the_games_are_listed(app, monkeypatch):
+    """What the user agrees to is exactly what runs."""
+    import dataclasses
+
+    import travelready.gui_app as gui_app
+    from travelready import offline, prepare_run
+    from travelready.environment import Capability
+
+    offline.set_trip(xbox_offline_since="2026-01-01")     # already answered
+
+    app.environment = dataclasses.replace(
+        app.environment, windows=Capability("windows", True, "test"))
+    events, ran, work = [], {}, []
+    plan_run = prepare_run.plan_run
+    monkeypatch.setattr(gui_app.simpledialog, "askstring",
+                        lambda *a, **k: (events.append("date"), "")[1])
+    monkeypatch.setattr(gui_app.messagebox, "askyesno", lambda *a, **k: True)
+    monkeypatch.setattr(prepare_run, "plan_run", lambda *a, **k: (
+        events.append("plan"), plan_run(*a, **k))[1])
+    monkeypatch.setattr(prepare_run, "preflight", lambda: ([], []))
+
+    def fake_run(identities, options, **kwargs):
+        ran.update(kwargs)
+        raise RuntimeError("stop here: nothing is launched in a test")
+
+    monkeypatch.setattr(prepare_run, "run_preparation", fake_run)
+    monkeypatch.setattr(app, "_start_worker", lambda w, label: work.append(w))
+    app._on_select_all()
+    app._on_prepare_travel()
+    work[0]()
+
+    assert events == ["date", "plan"]
+    assert ran["plan"][0], "the run gets the very list that was shown"
 
 
 def test_the_preview_list_reports_the_tail_honestly():

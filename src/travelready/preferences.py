@@ -42,6 +42,9 @@ class Preferences:
     rogallylife_sync_allowed: bool = False
     rogallylife_decided_at: str = ""
     rogallylife_note: str = ""
+    #: The trip, for offline.py: YYYY-MM-DD and an ISO time. Empty = not said.
+    return_date: str = ""
+    xbox_offline_since: str = ""
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "Preferences":

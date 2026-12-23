@@ -24,12 +24,13 @@ the kind of silent modification the settings engine exists to prevent.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
-from . import environment, history
+from . import environment, history, offline
 from .apppaths import data_file
 from .identity import GameIdentity, build_identities
 from .library import GameEntry
@@ -37,7 +38,9 @@ from .preparation import (
     ACTION_REQUIRED, PASS, READY, READY_WITH_WARNINGS, PreparationReport,
     assess, summarise, summarise_by_launcher,
 )
-from .launch_tester import STATUS_STOPPED, TestResult, record, run_sequential_queue
+from .launch_tester import (
+    STATUS_STOPPED, SequentialQueueState, TestResult, record, run_sequential_queue,
+)
 from .textnorm import atomic_write
 
 RUN_FILE = "prepare_run.json"
@@ -164,7 +167,6 @@ class PrepareOptions:
     cleanup: bool = True
     smoke_duration: Optional[float] = None
     reverify_ready: bool = False
-    stale_days: int = 30
     resume: bool = False
 
 
@@ -174,11 +176,12 @@ def plan_run(identities: Sequence[GameIdentity], options: PrepareOptions,
 
     A game is skipped, with the reason recorded, when TravelReady cannot close
     what it would start — the older build's rule, which exists so that a
-    prepare run does not leave a pile of games running — or when it is already
-    ready and re-verification was not asked for.
+    prepare run does not leave a pile of games running — or when another launch
+    cannot improve its offline status and re-verification was not asked for.
     """
     from .launch_tester import can_auto_close
 
+    trip = offline.Trip.load()
     targets: List[GameIdentity] = []
     skipped: Dict[str, str] = {}
     for identity in identities:
@@ -186,18 +189,83 @@ def plan_run(identities: Sequence[GameIdentity], options: PrepareOptions,
         if installation is None:
             skipped[identity.key] = "no installation found"
             continue
-        report = assess(identity, env=env, resolver=resolver, installation=installation)
-        if report.readiness in (READY, READY_WITH_WARNINGS) and not options.reverify_ready:
-            first = report.check("first_launch")
-            if first is not None and first.outcome == PASS:
-                skipped[identity.key] = "already verified recently"
-                continue
+        status = offline.evaluate(installation.entry, trip)
+        if not status.launch_again and not options.reverify_ready:
+            skipped[identity.key] = f"{status.status}: {status.reason}"
+            continue
         ok, reason = can_auto_close(installation.entry)
         if options.launch and not ok:
             skipped[identity.key] = f"cannot be closed safely: {reason}"
             continue
         targets.append(identity)
     return targets, skipped
+
+
+def run_rehearsal(identities: Sequence[GameIdentity], *,
+                  on_progress: Optional[Callable[[str], None]] = None,
+                  on_game: Optional[Callable] = None, stop_event=None, **engine):
+    """Start each game with the network off and record what happens.
+
+    Takes the games already launched online; the launch and close cycle, and
+    every protection in it, is the one Prepare uses. Returns the queue state;
+    when every game is skipped, it is halted and ``halted_reason`` says why.
+    """
+    from .launch_tester import MODE_SMOKE, can_auto_close
+
+    note = on_progress or (lambda _m: None)
+    trip = offline.Trip.load()
+    entries: List[GameEntry] = []
+    left_out: Counter = Counter()
+    for identity in identities:
+        installation = identity.best_installation()
+        if installation is None:
+            left_out["not installed"] += 1
+            continue
+        entry = installation.entry
+        status = offline.evaluate(entry, trip)
+        why = kind = ""
+        if status.status == offline.PROVEN:
+            left_out["already proven offline"] += 1
+            continue
+        if offline.unsupported(entry):
+            kind, why = "not playable offline", status.reason
+        elif not entry.online_launch_at:
+            kind, why = "not launched online yet", status.reason
+        elif (entry.launcher == "xbox" and status.status == offline.NEEDS_YOU
+              and status.launch_again):
+            kind, why = "Xbox, needing permission or a new launch", status.reason
+        else:
+            ok, reason = can_auto_close(entry)
+            if not ok:
+                kind = "cannot be closed safely"
+                why = f"cannot be closed safely: {reason}"
+        if why:
+            left_out[kind] += 1
+            note(f"Skipping {identity.canonical_title}: {why}")
+        else:
+            entries.append(entry)
+
+    if not entries:
+        counts = ", ".join(f"{n} {kind}" for kind, n in left_out.most_common())
+        return SequentialQueueState(
+            total=0, phase="halted",
+            halted_reason=f"Nothing was rehearsed: {counts or 'no games'}.")
+
+    def finished(entry: GameEntry, result) -> None:
+        # Only what the queue saw stay offline throughout counts.
+        if result is None or result.network != "offline":
+            return
+        record(entry, result)                  # saved game by game
+        history.append_results([result], data_file("history.json"))
+        note(f"{entry.name}: "
+             f"{'proven offline' if result.status == 'PASS' else result.status}")
+        if on_game:
+            on_game(entry)
+
+    return run_sequential_queue(
+        entries, mode=MODE_SMOKE, offline=True, on_result=finished,
+        on_start=lambda e: note(f"Rehearsing {e.name}"), on_progress=note,
+        stop_event=stop_event, **engine)
 
 
 def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
@@ -210,11 +278,13 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
                     on_game: Optional[Callable] = None,
                     table=None, clock: Optional[Callable] = None,
                     sleep: Optional[Callable] = None,
-                    starter: Optional[Callable] = None) -> PrepareRun:
+                    starter: Optional[Callable] = None,
+                    plan: Optional[tuple] = None) -> PrepareRun:
     """Prepare every game, recording each outcome as it completes.
 
     ``launcher`` is injected so the orchestration can be tested without
-    Windows; in production it is :func:`_launch_and_verify`.
+    Windows; in production it is :func:`_launch_and_verify`. ``plan`` is a
+    :func:`plan_run` result the user has already been shown; it is run as is.
     """
     def note(message: str) -> None:
         if on_progress:
@@ -226,7 +296,8 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
         note(f"Resuming: {run.completed} of {run.total} already done.")
         run.status = STATUS_RUNNING
     else:
-        targets, skipped = plan_run(identities, options, env=env, resolver=resolver)
+        targets, skipped = plan or plan_run(identities, options, env=env,
+                                            resolver=resolver)
         run = PrepareRun(planned=[i.key for i in targets], skipped=skipped)
         for key, reason in skipped.items():
             note(f"Skipping {by_key[key].canonical_title if key in by_key else key}: {reason}")
@@ -344,8 +415,10 @@ def preflight() -> tuple:
     if environment.restart_waiting():
         warnings.append("Windows is waiting to restart. Restart first, so it "
                         "does not happen during the run.")
-    warnings.append("Xbox games: turn on Xbox app > Settings > App > Offline "
-                    "permissions before the run.")
+    if not offline.Trip.load().xbox_offline_since:
+        warnings.append("Xbox games: turn on Xbox app > Settings > App > Offline "
+                        "permissions before the run, or their launches will not "
+                        "count.")
     return blockers, warnings
 
 

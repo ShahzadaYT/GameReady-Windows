@@ -200,7 +200,7 @@ class HomeView(tk.Frame):
         self.device_title.pack(fill="x", pady=(6, 4))
         self.device_details = tk.Label(
             meta_card,
-            text="Passes go stale after 7 days.",
+            text="How long a launch counts depends on the store.",
             bg=THEME.bg_surface,
             fg=THEME.text_secondary,
             font=(FONT_FAMILY, 9),
@@ -290,7 +290,7 @@ class HomeView(tk.Frame):
         self._kpi_vals["blk"].configure(text=str(blocked))
 
         self.device_title.configure(text="Not run yet" if ready == 0 else f"{ready} verified")
-        self.device_details.configure(text="Passes go stale after 7 days.")
+        self.device_details.configure(text="How long a launch counts depends on the store.")
 
         # Before you leave rows
         for w in self.attn_list_frame.winfo_children():

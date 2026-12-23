@@ -61,8 +61,8 @@ def test_launchers_with_no_supported_check_return_none_not_false():
         assert adapter_for(launcher).is_authenticated(_entry()) is None
 
 
-def test_battlenet_offline_is_reported_as_unsupported():
-    assert adapter_for("battlenet").capabilities().prepare_for_offline.level == NONE
+def test_battlenet_offline_needs_a_rehearsal():
+    assert adapter_for("battlenet").capabilities().prepare_for_offline.level == PARTIAL
 
 
 def test_verification_signal_reflects_what_is_known():
@@ -311,28 +311,24 @@ def test_a_game_never_launched_needs_action():
     report = prep.assess(_identity(_entry()), env=offline_environment())
     first = report.check("first_launch")
     assert first.outcome == prep.FAIL
-    assert "never been verified" in first.reason
+    assert "Not launched yet" in first.reason
     assert first.fix
 
 
-def test_a_recently_verified_game_passes():
+def test_a_game_launched_online_passes():
     from datetime import datetime, timezone
 
     entry = _entry(last_result="PASS",
-                   last_ready=datetime.now(timezone.utc).isoformat())
+                   online_launch_at=datetime.now(timezone.utc).isoformat())
     report = prep.assess(_identity(entry), env=offline_environment())
     assert report.check("first_launch").outcome == prep.PASS
 
 
-def test_an_old_pass_warns_about_lapsed_licences():
-    from datetime import datetime, timedelta, timezone
-
-    entry = _entry(last_result="PASS",
-                   last_ready=(datetime.now(timezone.utc)
-                               - timedelta(days=90)).isoformat())
+def test_an_old_pass_is_not_confirmed_online():
+    entry = _entry(last_result="PASS", last_ready="2026-01-01T00:00:00+00:00")
     check = prep.assess(_identity(entry), env=offline_environment()).check("first_launch")
     assert check.outcome == prep.WARN
-    assert "lapse" in check.reason
+    assert "not confirmed online" in check.reason
 
 
 def test_an_unverifiable_game_warns_but_does_not_fail():
@@ -351,12 +347,11 @@ def test_sign_in_is_unknown_not_assumed():
     assert "signed in" in check.fix.lower()
 
 
-def test_battlenet_offline_support_fails_and_says_so():
+def test_battlenet_warns_that_it_needs_internet():
     entry = _entry(launcher="battlenet")
     report = prep.assess(_identity(entry), env=offline_environment())
-    assert report.check("offline_support").outcome == prep.FAIL
-    assert report.readiness == prep.UNSUPPORTED
-    assert report.state == prep.UNSUPPORTED_STATE
+    assert report.check("offline_support").outcome == prep.WARN
+    assert "needs internet" in report.check("offline_support").reason
 
 
 def test_a_bad_launch_target_fails_with_the_reason():
@@ -387,7 +382,7 @@ def test_settings_check_never_blocks_readiness(monkeypatch):
 
     executables_exist(monkeypatch, r"C:\Games\Test\test.exe")
     entry = _entry(last_result="PASS",
-                   last_ready=datetime.now(timezone.utc).isoformat(),
+                   online_launch_at=datetime.now(timezone.utc).isoformat(),
                    launch_method="uri",
                    launch_target="steam://rungameid/1030840")
     report = prep.assess(_identity(entry), env=offline_environment())

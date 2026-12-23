@@ -199,6 +199,48 @@ def internet_ok(timeout: float = 8) -> bool:
         return False
 
 
+def network_answers(timeout: float = 5) -> bool:
+    """True when anything answers at all, even a sign-in page.
+
+    A rehearsal needs this to be False, which is stricter than "no internet".
+    """
+    import socket
+    from urllib.error import HTTPError
+    from urllib.request import urlopen
+
+    try:
+        with urlopen(CONNECT_TEST_URL, timeout=timeout):
+            return True
+    except HTTPError:
+        return True
+    except Exception:
+        pass
+    try:            # a second address, in case the first one alone is blocked
+        socket.create_connection(("www.microsoft.com", 443), timeout).close()
+        return True
+    except OSError:
+        return False
+
+
+def windows_build() -> str:
+    """"26100.1234": build and update revision, or "" off Windows."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+            return (f"{winreg.QueryValueEx(key, 'CurrentBuild')[0]}."
+                    f"{winreg.QueryValueEx(key, 'UBR')[0]}")
+    except (ImportError, OSError):
+        return ""
+
+
+def _probe_internet() -> Capability:
+    if internet_ok():
+        return Capability("network", True, "the internet answered")
+    return Capability("network", False, "no internet, or a sign-in page")
+
+
 def keep_awake(on: bool) -> None:
     """Stop Windows sleeping while ``on``. Applies to the calling thread only."""
     if not sys.platform.startswith("win"):
@@ -356,7 +398,7 @@ def _probe_rog_ally(spec=None) -> Capability:
                       f"unless you choose the device in Settings.")
 
 
-def detect(*, check_network: bool = True, network_opener=None) -> Environment:
+def detect(*, check_network: bool = True) -> Environment:
     """Probe this machine. Cheap except for the optional network check."""
     windows = _probe_windows()
     spec = None
@@ -370,7 +412,7 @@ def detect(*, check_network: bool = True, network_opener=None) -> Environment:
         process_table=_probe_process_table(),
         shell_execute=_probe_shell_execute(),
         registry=_probe_registry(),
-        network=(probe_network(opener=network_opener) if check_network
+        network=(_probe_internet() if check_network
                  else Capability("network", False, "not checked")),
         rog_ally=(_probe_rog_ally(spec) if spec is not None
                   else Capability("rog_ally", False, "not Windows")),

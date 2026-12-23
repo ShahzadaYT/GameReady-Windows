@@ -5,9 +5,9 @@ result) to a human-facing readiness state and to the GUI tab it belongs to.
 
 States
 ------
-READY      — last test PASSed recently (within ``stale_days``).
-STALE      — last test PASSed but the pass is older than ``stale_days``.
-ATTENTION  — last test FAILed / TIMED OUT / etc. Needs the user's attention.
+READY      — launched online or proven offline, and still within the store's window.
+STALE      — passed, but :mod:`travelready.offline` says more is needed.
+ATTENTION  — last test or rehearsal failed. Needs the user's attention.
 MANUAL     — verified by the user rather than by process detection.
 UNTESTED   — never tested, or last result is empty/unknown.
 PREPARING  — transient state used by the GUI while a test is in flight.
@@ -15,8 +15,10 @@ PREPARING  — transient state used by the GUI while a test is in flight.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Sequence, Tuple
+
+from . import offline
 
 STATE_READY = "READY"
 STATE_STALE = "STALE"
@@ -31,8 +33,6 @@ STATES = [STATE_READY, STATE_STALE, STATE_ATTENTION, STATE_MANUAL,
 FAIL_STATUSES = {"FAIL", "TIMEOUT", "NOT_FOUND", "ACCESS_DENIED", "NEEDS_YOU"}
 PASS_STATUSES = {"PASS"}
 MANUAL_STATUSES = {"MANUAL", "UNKNOWN", "MANUAL_REQUIRED"}
-
-DEFAULT_STALE_DAYS = 7
 
 TAB_ORDER = ["All", "Xbox", "EA", "Ubisoft", "Epic", "Steam", "GOG", "Battle.net", "Other"]
 
@@ -101,39 +101,28 @@ def age_text(entry, now: Optional[datetime] = None) -> str:
     return f"{int(days)} days ago"
 
 
-def state_of(entry, stale_days: int = DEFAULT_STALE_DAYS,
-             now: Optional[datetime] = None) -> str:
+def state_of(entry, trip: Optional[offline.Trip] = None) -> str:
     """Compute the readiness state for a game entry.
 
     A successful launch test alone does not establish offline readiness if
     the launcher or game does not support offline play.
     """
     verification = str(getattr(entry, "verification", "") or "").strip().lower()
-    if verification == "unsupported" or getattr(entry, "offline_support", "") == "unsupported" or getattr(entry, "offline_playable", True) is False:
+    if offline.unsupported(entry):
         return STATE_UNSUPPORTED
-
-    try:
-        from .launchers import NONE, adapter_for
-        adapter = adapter_for(getattr(entry, "launcher", ""))
-        if adapter and adapter.capabilities().prepare_for_offline.level == NONE:
-            return STATE_UNSUPPORTED
-    except Exception:
-        pass
 
     status = str(getattr(entry, "last_result", "") or "").strip().upper()
     if not status:
         return STATE_UNTESTED
-    if status in FAIL_STATUSES:
+    if status in FAIL_STATUSES or getattr(entry, "offline_failed_at", ""):
         return STATE_ATTENTION
     if status in MANUAL_STATUSES:
         return STATE_MANUAL
     if status in PASS_STATUSES:
         if verification == "manual":
             return STATE_MANUAL
-        days = readiness_age_days(entry, now)
-        if days is None:
-            return STATE_READY
-        return STATE_READY if days <= stale_days else STATE_STALE
+        proof = offline.evaluate(entry, trip).status
+        return STATE_READY if proof in (offline.LAUNCHED, offline.PROVEN) else STATE_STALE
     return STATE_UNTESTED
 
 
@@ -151,9 +140,8 @@ def failure_hint(entry) -> str:
     return ""
 
 
-def prepare_targets(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
-                    reverify_ready: bool = False,
-                    now: Optional[datetime] = None) -> Tuple[List, List]:
+def prepare_targets(entries: Sequence, reverify_ready: bool = False,
+                    trip: Optional[offline.Trip] = None) -> Tuple[List, List]:
     """Split entries into ``(will_prepare, skipped)`` for Prepare-for-Travel.
 
     Restored from the older build, with the Xbox exclusion removed. An entry is
@@ -167,17 +155,16 @@ def prepare_targets(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
     targets, skipped = [], []
     for entry in entries:
         ok, _ = can_auto_close(entry)
-        if not ok or state_of(entry, stale_days, now) == STATE_UNSUPPORTED:
+        if not ok or state_of(entry, trip) == STATE_UNSUPPORTED:
             skipped.append(entry)
             continue
-        if not reverify_ready and state_of(entry, stale_days, now) == STATE_READY:
+        if not reverify_ready and state_of(entry, trip) == STATE_READY:
             continue
         targets.append(entry)
     return targets, skipped
 
 
-def tab_counts(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
-               now: Optional[datetime] = None) -> Dict[str, int]:
+def tab_counts(entries: Sequence) -> Dict[str, int]:
     """Live per-tab counts for the launcher tab bar."""
     counts = {tab: 0 for tab in TAB_ORDER}
     for entry in entries:
@@ -186,12 +173,13 @@ def tab_counts(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
     return counts
 
 
-def summarize(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
-              now: Optional[datetime] = None) -> Dict[str, int]:
+def summarize(entries: Sequence,
+              trip: Optional[offline.Trip] = None) -> Dict[str, int]:
     """Counts by readiness state, for the travel dashboard."""
+    trip = trip or offline.Trip.load()
     out = {state: 0 for state in STATES}
     for entry in entries:
-        out[state_of(entry, stale_days, now)] += 1
+        out[state_of(entry, trip)] += 1
     out["total"] = len(entries)
     return out
 
@@ -274,10 +262,11 @@ def settings_detailed_state_of(entry, resolver=None) -> str:
     return state
 
 
-def is_travel_ready(entries: Sequence, stale_days: int = DEFAULT_STALE_DAYS,
-                    now: Optional[datetime] = None) -> bool:
+def is_travel_ready(entries: Sequence,
+                    trip: Optional[offline.Trip] = None) -> bool:
     """True when nothing in the selection still needs attention."""
-    summary = summarize(entries, stale_days, now)
+    summary = summarize(entries, trip)
     return (summary.get(STATE_ATTENTION, 0) == 0 and
             summary.get(STATE_UNTESTED, 0) == 0 and
+            summary.get(STATE_STALE, 0) == 0 and
             summary.get(STATE_UNSUPPORTED, 0) == 0)
