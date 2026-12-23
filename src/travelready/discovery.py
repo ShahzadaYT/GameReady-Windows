@@ -1008,7 +1008,9 @@ def discover_epic(cancel_event=None, progress: Progress = None) -> List[GameEntr
             expected_process=os.path.basename(exe.replace("/", "\\")) if exe else "",
             launch_method="uri",
             launch_target=f"com.epicgames.launcher://apps/{app_name}?action=launch&silent=true",
-            notes="Epic Games Launcher manifest.", origin="auto",
+            # The namespace is how the bundled anti-cheat list identifies Epic games.
+            notes=f"Epic Games Launcher manifest. Epic namespace {data.get('CatalogNamespace') or 'unknown'}",
+            origin="auto",
             game_version=game_ver, version_source=ver_src,
         ))
         if progress:

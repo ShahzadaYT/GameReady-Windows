@@ -3,6 +3,7 @@
 Every write goes through :func:`apply_plan`, which runs this sequence and
 abandons the whole operation at the first failure:
 
+  0. verify the game is free of anti-cheat (:mod:`travelready.anticheat`);
   1. verify the game is not running;
   2. verify the relevant launcher is not running, when it could rewrite the file;
   3. **re-resolve** the target path;
@@ -37,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
+from .. import anticheat
 from ..apppaths import backups_dir, data_file
 from ..library import GameEntry
 from ..processes import ProcessTable, default_table
@@ -610,6 +612,21 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     if unapproved:
         record.error = ("These changes were not approved by the user: "
                         + ", ".join(c.key for c in unapproved))
+        record_transaction(record, log_path)
+        raise TransactionError(record.error)
+
+    # 0 — never write for a game that has, or may have, anti-cheat. The check is
+    # on the entry, so the plan must be that entry's: otherwise a clean game's
+    # identity could carry another game's plan through.
+    if plan.game_name != entry.name:
+        record.error = (f"This plan is for '{plan.game_name}', not '{entry.name}'; "
+                        f"nothing was changed.")
+    else:
+        verdict = anticheat.assess(entry)
+        if verdict.protected:
+            record.error = (f"{verdict.reason} Change these settings in the game's "
+                            f"own menu.")
+    if record.error:
         record_transaction(record, log_path)
         raise TransactionError(record.error)
 

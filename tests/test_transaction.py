@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import clean_install_dir
 from travelready.library import GameEntry
 from travelready.optimiser import transaction as T
 from travelready.optimiser.configio import IniDocument
@@ -62,7 +63,8 @@ def _plan(path, profile, entry):
 
 
 def _entry():
-    return GameEntry(name="My Game", launcher="steam", expected_process="mygame.exe")
+    return GameEntry(name="My Game", launcher="steam", expected_process="mygame.exe",
+                     install_dir=clean_install_dir())
 
 
 def _approve(plan):
@@ -196,7 +198,8 @@ def test_apply_refuses_when_the_game_is_running(game_config, profile, tmp_path):
 
 
 def test_apply_refuses_when_a_config_rewriting_launcher_is_running(game_config, profile, tmp_path):
-    entry = GameEntry(name="My Game", launcher="ea", expected_process="mygame.exe")
+    entry = GameEntry(name="My Game", launcher="ea", expected_process="mygame.exe",
+                      install_dir=clean_install_dir())
     plan = _plan(game_config, profile, entry)
     table = FakeProcessTable([ProcInfo(12, "EADesktop.exe", r"C:\ea\EADesktop.exe", 1)])
     with pytest.raises(T.TransactionError, match="launcher is running"):

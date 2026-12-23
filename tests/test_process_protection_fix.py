@@ -22,6 +22,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from helpers import clean_install_dir
 from travelready.library import GameEntry
 from travelready.optimiser import transaction as T
 from travelready.optimiser.diff import build_plan
@@ -280,7 +281,8 @@ class RaceConditionProcessTable(ProcessTable):
 
 
 def test_race_condition_blocked_before_write(test_config, test_profile, tmp_path, monkeypatch):
-    entry = GameEntry(name="TestGame", launcher="steam", expected_process="testgame.exe")
+    entry = GameEntry(name="TestGame", launcher="steam", expected_process="testgame.exe",
+                      install_dir=clean_install_dir())
     plan = _make_plan(test_config, test_profile, entry)
     table = RaceConditionProcessTable(entry)
     backup_dir = tmp_path / "backups_race"

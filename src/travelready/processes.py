@@ -43,14 +43,16 @@ _TIMEOUT = 30
 
 #: Image names TravelReady will never terminate, under any circumstance.
 #: Anti-cheat, anti-tamper, DRM and launcher authentication components.
-PROTECTED_PROCESSES = frozenset({
-    # anti-cheat
+ANTICHEAT_PROCESSES = frozenset({
     "easyanticheat.exe", "easyanticheat_eos.exe", "eac_launcher.exe",
     "beservice.exe", "bedaisy.sys", "battleye.exe", "be_service.exe",
     "vgc.exe", "vgtray.exe", "vgk.sys", "vanguard.exe",
     "ricochet.exe", "xigncode.exe", "xhunter1.sys", "gameguard.des",
     "nprotect.exe", "ahnhids.exe", "mhyprot.exe", "sgguard.exe",
     "faceit.exe", "esea.exe", "punkbuster.exe", "pnkbstra.exe", "pnkbstrb.exe",
+})
+
+PROTECTED_PROCESSES = ANTICHEAT_PROCESSES | frozenset({
     # DRM / anti-tamper / licensing
     "denuvo.exe", "denuvoservice.exe", "steamservice.exe",
     "uplayinstallhelper.exe", "eabackgroundservice.exe",
@@ -280,8 +282,14 @@ class ProcessTable:
 
     def terminate_tree(self, pid: int, graceful_wait: float = 3.0,
                        force_wait: float = 3.0, sleep=time.sleep, *,
-                       expected: Optional[ProcInfo] = None) -> tuple[bool, List[str]]:
-        """Close ``pid`` and its descendants: graceful first, force if needed.
+                       expected: Optional[ProcInfo] = None,
+                       assessment=None) -> tuple[bool, List[str]]:
+        """Close ``pid`` and its descendants: ask first, then force if allowed.
+
+        Force is used only when ``assessment`` (an
+        :class:`travelready.anticheat.Assessment`) says the game is clear and
+        the tree holds no protected process. Without it, processes are only
+        asked to close.
 
         Only ever touches the tree it was given — a PID TravelReady started or
         positively identified as the game — never arbitrary processes. With
@@ -322,8 +330,13 @@ class ProcessTable:
         while time.time() < deadline and any(ours(p) for p in targets):
             sleep(0.25)
 
+        may_force = (assessment is not None and not assessment.protected
+                     and not protected)
         survivors = [p for p in targets if ours(p)]
-        if survivors:
+        if survivors and not may_force:
+            log.append(f"Not forcing {sorted(survivors)}: the game may use "
+                       f"anti-cheat. Close it yourself.")
+        elif survivors:
             for p in reversed(survivors):
                 close(p, force=True)
             deadline = time.time() + force_wait

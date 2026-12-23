@@ -1,8 +1,19 @@
 """Shared helpers: a deterministic virtual clock for the detection tests."""
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
 from travelready import launch_tester as lt
 from travelready.processes import FakeProcessTable, ProcInfo
+
+
+def clean_install_dir() -> str:
+    """A game folder that passes the anti-cheat scan: settings may be written."""
+    root = Path(tempfile.mkdtemp(prefix="travelready-test-")) / "game"
+    root.mkdir()
+    (root / "game.exe").touch()
+    return str(root)
 
 
 def executables_exist(monkeypatch, *paths: str) -> None:

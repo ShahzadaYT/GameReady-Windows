@@ -64,11 +64,15 @@ FORBIDDEN_SUFFIXES = frozenset({
 })
 
 #: Distinctive, unambiguous markers. A substring match anywhere in the path is
-#: enough, because none of these occurs innocently.
-PROTECTED_SUBSTRINGS = (
+#: enough, because none of these occurs innocently. The anti-cheat ones are
+#: also what :mod:`travelready.anticheat` looks for in a game folder.
+ANTICHEAT_SUBSTRINGS = (
     "easyanticheat", "easy anti-cheat", "easy-anti-cheat", "battleye", "battleeye",
     "riot vanguard", "ricochet", "punkbuster", "xigncode", "gameguard",
     "nprotect", "mhyprot", "anticheat", "anti-cheat", "anti_cheat",
+)
+
+PROTECTED_SUBSTRINGS = ANTICHEAT_SUBSTRINGS + (
     "anti-tamper", "antitamper", "denuvo", "securom", "starforce", "safedisc",
     "vmprotect", "themida", "steam_api", "steamworks",
     "secure boot", "secureboot", "memory integrity", "code integrity",
@@ -77,9 +81,12 @@ PROTECTED_SUBSTRINGS = (
 #: Short or ambiguous markers, matched only as whole words so that ordinary
 #: titles are not caught. Without this, "eac" would block a game whose folder
 #: is "Peaceful Nights" and "drm" would block "Drmanhattan".
-PROTECTED_WORDS = (
-    "eac", "vgk", "vgc", "vanguard", "drm", "faceit", "esea", "sgguard",
-    "hshield", "licence", "license", "licensing", "activation", "entitlement",
+ANTICHEAT_WORDS = (
+    "eac", "vgk", "vgc", "vanguard", "faceit", "esea", "sgguard", "hshield",
+)
+
+PROTECTED_WORDS = ANTICHEAT_WORDS + (
+    "drm", "licence", "license", "licensing", "activation", "entitlement",
     "ownership", "token", "authtoken", "credentials", "signature", "codesign",
 )
 

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
+from helpers import clean_install_dir
 from travelready.library import GameEntry
 from travelready.optimiser.configio import (
     ConfigError,
@@ -246,7 +247,7 @@ def test_transaction_apply_and_byte_identical_rollback_all_formats(
     target.write_bytes(initial.encode("utf-8"))
     original_bytes = target.read_bytes()
 
-    entry = GameEntry(name="TestGame", launcher="steam")
+    entry = GameEntry(name="TestGame", launcher="steam", install_dir=clean_install_dir())
     change = ProposedChange(
         key="shadow_quality" if cfg_key != "video.vsync" else "vsync",
         current=SettingValue(key="shadow_quality", value="2"),
@@ -282,7 +283,7 @@ def test_post_write_verification_failure_triggers_automatic_rollback(tmp_path):
     original = '<?xml version="1.0"?>\n<Settings><video><ShadowQuality value="2"/></video></Settings>\n'
     target.write_bytes(original.encode("utf-8"))
 
-    entry = GameEntry(name="TestGame", launcher="steam")
+    entry = GameEntry(name="TestGame", launcher="steam", install_dir=clean_install_dir())
     change = ProposedChange(
         key="shadow_quality",
         current=SettingValue(key="shadow_quality", value="2"),
@@ -315,7 +316,7 @@ def test_readonly_file_blocked_by_apply_and_attribute_preserved_on_restore(tmp_p
     target.write_text("[ScalabilityGroups]\nsg.ShadowQuality=2\n", encoding="utf-8")
     os.chmod(target, stat.S_IREAD)
     try:
-        entry = GameEntry(name="TestGame", launcher="steam")
+        entry = GameEntry(name="TestGame", launcher="steam", install_dir=clean_install_dir())
         change = ProposedChange(
             key="shadow_quality",
             current=SettingValue(key="shadow_quality", value="2"),
