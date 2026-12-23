@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import time
 from ctypes import wintypes
 from typing import Optional, Set
 
@@ -69,11 +70,21 @@ def _load_xinput():
     return None
 
 
-class GamepadPoller:
-    """Edge-triggered XInput poller for controller 0..3."""
+STICK = 16000                   # half way: a resting stick drifts
+REPEAT_AFTER, REPEAT_EVERY = 0.4, 0.1
+_DIRECTIONS = DPAD_UP | DPAD_DOWN | DPAD_LEFT | DPAD_RIGHT
 
-    def __init__(self, dll=None) -> None:
+
+class GamepadPoller:
+    """XInput poller for controller 0..3: presses, with held directions repeating.
+
+    The left stick counts as the D-pad.
+    """
+
+    def __init__(self, dll=None, clock=time.monotonic) -> None:
         self._dll = dll if dll is not None else _load_xinput()
+        self._clock = clock
+        self._repeat_at = 0.0
         self._prev_buttons: int = 0
         self.connected: bool = False
 
@@ -88,7 +99,12 @@ class GamepadPoller:
         for idx in range(4):
             try:
                 if self._dll.XInputGetState(idx, ctypes.byref(state)) == 0:
-                    buttons = int(state.Gamepad.wButtons)
+                    pad = state.Gamepad
+                    buttons = int(pad.wButtons)
+                    for value, low, high in ((pad.sThumbLX, DPAD_LEFT, DPAD_RIGHT),
+                                             (pad.sThumbLY, DPAD_DOWN, DPAD_UP)):
+                        if abs(value) > STICK:
+                            buttons |= high if value > 0 else low
                     found = True
                     break
             except Exception:
@@ -99,4 +115,10 @@ class GamepadPoller:
             return set()
         newly_pressed = buttons & ~self._prev_buttons
         self._prev_buttons = buttons
+        now = self._clock()
+        if newly_pressed & _DIRECTIONS:
+            self._repeat_at = now + REPEAT_AFTER
+        elif buttons & _DIRECTIONS and now >= self._repeat_at:
+            newly_pressed |= buttons & _DIRECTIONS
+            self._repeat_at = now + REPEAT_EVERY
         return {name for mask, name in _BUTTON_NAMES.items() if newly_pressed & mask}

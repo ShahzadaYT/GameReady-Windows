@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import tkinter as tk
 import os
+import re
 import string
 import traceback
 from datetime import date, timedelta
@@ -29,13 +30,13 @@ _PILL = {
     Status.PROVEN: (THEME.success, THEME.success_bg),
 }
 
+def _keys(*pairs) -> str:
+    return "      ".join(f"{key}  {what}" for key, what in pairs)
+
+
 _HINTS = {
-    "trip": "D-pad  Move      A  Open      LB / RB  Change screen",
-    "games": "D-pad  Move      A  Open      LB / RB  Change screen",
-    "settings": "D-pad  Move      A  Select      LB / RB  Change screen",
-    "game": "D-pad  Move      A  Select      B  Back",
-    "dialog": "D-pad  Move      A  Select      B  Cancel",
-    "progress": "A  Stop",
+    "dialog": _keys(("D-pad", "Move"), ("A", "Select"), ("B", "Cancel")),
+    "progress": _keys(("A", "Stop")),
 }
 
 _KEYS = {
@@ -77,6 +78,7 @@ class HandheldApp(tk.Frame):
         self._on_cancel: Optional[Callable[[], None]] = None
         self._next: Optional[Callable[[], None]] = None   # the Trip screen's main action
         self._next_text = ""
+        self.on_close: Callable[[], None] = lambda: self.winfo_toplevel().destroy()
 
         self.top = tk.Frame(self, bg=THEME.bg_sidebar, padx=px(self, 12), pady=px(self, 6))
         self.top.pack(side="top", fill="x")
@@ -133,6 +135,9 @@ class HandheldApp(tk.Frame):
                 self._progress_buttons()
             elif self._overlay is None and self.screen == "game":
                 self.show(self._came_from)
+            elif self._overlay is None:
+                self.dialog("Close TravelReady?", "Your list and results are saved.",
+                            (("Keep open", None), ("Close", lambda: self.on_close())))
         elif self._overlay is None:
             if button == "X" and self.screen == "trip":
                 if self._next is not None:
@@ -184,6 +189,8 @@ class HandheldApp(tk.Frame):
         if item is not None:
             item.set_ring(True)
             item.focus_target().focus_set()
+            if self._overlay is None:
+                self.hints.configure(text=self._hint())
 
     def _on_focus_in(self, event) -> None:
         """Keep the ring with Tk's focus, and keep both inside an open dialog."""
@@ -231,10 +238,19 @@ class HandheldApp(tk.Frame):
         self.update_idletasks()
 
     def _hint(self) -> str:
-        hint = _HINTS[self.screen]
-        if self.screen == "trip" and self._next is not None:
-            hint = hint.replace("LB / RB", f"X  {self._next_text}      LB / RB")
-        return hint
+        """What the buttons do right now, for the control with the ring."""
+        key = getattr(self.focused, "key", "")
+        main = self.screen == "trip" and self._next is not None
+        a = ("Open" if isinstance(self.focused, RowList) and self.focused.on_open else
+             self._next_text if main and key == "main" else "Select")
+        pairs = [("D-pad", "Move"), ("A", a)]
+        if main and key != "main":
+            pairs.append(("X", self._next_text))
+        if self.screen == "game":
+            pairs.append(("B", "Back"))
+        else:
+            pairs += [("B", "Close"), ("LB / RB", "Change screen")]
+        return _keys(*pairs)
 
     def item(self, key: str):
         """The control with this key on the current screen or dialog."""
@@ -661,17 +677,45 @@ class HandheldApp(tk.Frame):
                     message=folder, on_pick=pick, buttons=buttons)
 
     def show_progress(self, message: str, done: int, total: int) -> None:
-        """Call again to update. B does not stop a run."""
-        text = f"{message}\n{done} of {total} done" if total else message
+        """Call again to update. The first call names the activity; B does not stop it.
+
+        ``[3/9] Name`` is the game being worked on, ``About N min left.`` the time
+        left; anything else is what is happening now.
+        """
         if self._overlay_kind != "progress":
-            card = self._open_overlay("progress", "Working")
-            self._progress = wrapped(card, text)
-            self._progress.pack(fill="x")
+            card = self._open_overlay("progress", message)
+            self._game, self._count = wrapped(card, "", font=TITLE), label(card, "")
+            self._bar = tk.Canvas(card, height=px(self, 14), bg=THEME.bg_surface_alt,
+                                  highlightthickness=0)
+            self._left = label(card, "", fg=THEME.text_secondary)
+            self._now = wrapped(card, "")
+            for widget in (self._game, self._count, self._bar, self._left, self._now):
+                widget.pack(fill="x", pady=px(self, 3))
+            self._fraction = 0.0
+            self._bar.bind("<Configure>", lambda _e: self._draw_bar())
             self._stopping = False
             self._progress_card, self._stop_row = card, None
             self._progress_buttons()
+            self._count.configure(text=f"0 of {total}" if total else "")
+            return
+        game = re.match(r"\[(\d+)/(\d+)\] (.+)", message)
+        if game:
+            number, total = int(game[1]), int(game[2])
+            self._game.configure(text=game[3])
+            self._count.configure(text=f"{number} of {total}")
+            self._fraction = (number - 1) / max(1, total)
+            self._draw_bar()
+            if not self._stopping:
+                self._now.configure(text="Starting\u2026")
+        elif re.match(r"About \d+ min left", message):
+            self._left.configure(text=message)
         elif not self._stopping:
-            self._progress.configure(text=text)
+            self._now.configure(text=message)
+
+    def _draw_bar(self) -> None:
+        self._bar.delete("all")
+        self._bar.create_rectangle(0, 0, int(self._bar.winfo_width() * self._fraction),
+                                   int(self._bar.cget("height")), fill=THEME.accent, width=0)
 
     def _progress_buttons(self, asking: bool = False) -> None:
         if self._stop_row is not None:
@@ -693,7 +737,7 @@ class HandheldApp(tk.Frame):
         self._stopping = True
         self._stop_row.destroy()
         self._overlay_items, self.focused, self._asking = [], None, False
-        self._progress.configure(text="Stopping after this game\u2026")
+        self._now.configure(text="Stopping after this game\u2026")
         self.hints.configure(text="")
         self._run(self.backend.stop)
 

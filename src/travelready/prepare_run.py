@@ -281,9 +281,15 @@ def run_rehearsal(identities: Sequence[GameIdentity], *,
         if on_game:
             on_game(entry)
 
+    started: List[str] = []
+
+    def starting(entry: GameEntry) -> None:
+        started.append(entry.name)
+        note(f"[{len(started)}/{len(entries)}] {entry.name}")
+
     state = run_sequential_queue(
         entries, mode=MODE_SMOKE, offline=True, on_result=finished,
-        on_start=lambda e: note(f"Rehearsing {e.name}"), on_progress=note,
+        on_start=starting, on_progress=note,
         stop_event=stop_event, **engine)
     if unsaved:
         state.halted_reason = f"{state.halted_reason} The history could not be saved.".strip()

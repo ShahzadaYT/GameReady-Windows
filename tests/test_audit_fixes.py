@@ -193,3 +193,94 @@ def test_errors_are_said_in_plain_words(world, open_app):  # noqa: F811
     app, backend = open_app()
     spin(app, 0.6)
     assert "could not be read" in words(app) and "Expecting" not in words(app)
+
+
+class Stick:
+    """An XInput stand-in: set ``buttons`` / ``y`` as the hand would."""
+
+    def __init__(self):
+        self.buttons = self.y = 0
+
+    def XInputGetState(self, _index, pointer):
+        pointer._obj.Gamepad.wButtons = self.buttons
+        pointer._obj.Gamepad.sThumbLY = self.y
+        return 0
+
+
+def test_a_held_direction_repeats_and_the_stick_works():
+    from travelready.ui import gamepad
+
+    hand, now = Stick(), [0.0]
+    pad = gamepad.GamepadPoller(hand, clock=lambda: now[0])
+    hand.buttons = gamepad.DPAD_DOWN | gamepad.BTN_A
+    assert pad.poll_pressed() == {"DPAD_DOWN", "A"}
+    now[0] = 0.2
+    assert pad.poll_pressed() == set()
+    now[0] = 0.5
+    assert pad.poll_pressed() == {"DPAD_DOWN"}          # A never repeats
+    now[0] = 0.55
+    assert pad.poll_pressed() == set()
+    now[0] = 0.65
+    assert pad.poll_pressed() == {"DPAD_DOWN"}
+    hand.buttons, hand.y = 0, -30000
+    assert pad.poll_pressed() == set()                  # still the same direction
+    hand.y = 30000
+    assert pad.poll_pressed() == {"DPAD_UP"}
+    hand.y = 5000                                       # resting drift
+    assert pad.poll_pressed() == set()
+
+
+def test_hints_say_what_the_focused_control_does(ui):  # noqa: F811
+    app, _ = ui
+    assert "A  Prepare 3 games" in app.hints.cget("text")
+    app.press("DPAD_DOWN")
+    assert "A  Open" in app.hints.cget("text") and "X  Prepare" in app.hints.cget("text")
+
+
+def test_b_offers_to_close_and_keeping_open_is_the_default(ui):  # noqa: F811
+    app, _ = ui
+    closed = []
+    app.on_close = lambda: closed.append(1)
+    app.press("B")
+    assert app.focused.key == "dialog:Keep open"
+    app.press("A")
+    assert not closed
+    app.press("B")
+    steer(app, "dialog:Close")
+    app.press("A")
+    assert closed
+
+
+def test_progress_has_a_place_for_each_thing(ui):  # noqa: F811
+    app, _ = ui
+    app.show_progress("Preparing", 0, 100)
+    app.show_progress("[12/100] Signal Fox", 11, 100)
+    app.show_progress("About 40 min left.", 11, 100)
+    app.show_progress("Waiting for it to close", 11, 100)
+    shown = words(app)
+    for text in ("Preparing", "Signal Fox", "12 of 100", "About 40 min left",
+                 "Waiting for it to close"):
+        assert text in shown, text
+    app.hide_progress()
+
+
+def test_a_rehearsal_says_what_was_proven_and_what_failed(world, open_app,  # noqa: F811
+                                                          monkeypatch):
+    app, backend = open_app()
+
+    def fake(identities, **kw):
+        state = lt.SequentialQueueState(total=2, phase="completed")
+        for name, status in (("Alpha Game", "PASS"), ("Beta Quest", "FAIL")):
+            entry = next(e for e in backend.state.entries if e.name == name)
+            state.completed.append((entry, lt.TestResult(name, "steam", status=status,
+                                                         network="offline")))
+        return state
+
+    monkeypatch.setattr(prepare_run, "run_rehearsal", fake)
+    backend.rehearse(None)
+    press_on(app, "dialog:Start")
+    wait(app, lambda: not backend.busy)
+    spin(app, 0.3)
+    shown = words(app)
+    rows = [c[0] for i in app._overlay_items if isinstance(i, RowList) for r in i.rows for c in r]
+    assert "Proven offline: 1. Did not start: 1." in shown and "Beta Quest" in rows

@@ -242,7 +242,8 @@ def test_x_does_exactly_what_the_main_button_does(ui, step, call):
     app.refresh()
     words = app.item("main").text
     hint = app.hints.cget("text")
-    assert (f"X  {words}" in hint) if call else ("X  " not in hint)
+    assert "X  " not in hint                        # A does it while it has the ring
+    assert (f"A  {words}" in hint) == bool(call)
     for button in ("X", "A"):
         backend.calls.clear()
         app.set_focus(app.item("main"))

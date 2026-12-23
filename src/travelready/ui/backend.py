@@ -395,11 +395,11 @@ class EngineBackend:
         def work():
             lines, changed = [], 0
             show, _ = self._progress("Optimising", len(entries))
-            for entry in entries:
+            for number, entry in enumerate(entries, 1):
                 if self.cancel_event.is_set():
                     lines.append(("Stopped", "the rest were not touched"))
                     break
-                show(entry.name)
+                show(f"[{number}/{len(entries)}] {entry.name}")
                 try:
                     preview = catalog.preview(
                         entry, catalog.preset_for(entry, Preferences.load()),
@@ -555,8 +555,17 @@ class EngineBackend:
             self._try_save()
             self.state.invalidate_readiness()
             self.app.refresh()
-            self.app.dialog("Rehearsal", getattr(state, "halted_reason", "")
-                            or "Finished. Turn airplane mode off again.")
+            results = [(e.name, r.status) for e, r in getattr(state, "completed", []) if r]
+            failed = [name for name, status in results if status != lt.STATUS_PASS]
+            summary = [f"Proven offline: {len(results) - len(failed)}. "
+                       f"Did not start: {len(failed)}."] if results else []
+            summary += [getattr(state, "halted_reason", ""), "Turn airplane mode off again."]
+            message = " ".join(part for part in summary if part)
+            if failed:
+                self.app.choose("Rehearsal", [(name,) for name in failed], message=message,
+                                columns=(0.0,))
+            else:
+                self.app.dialog("Rehearsal", message)
 
         self.app.dialog(
             "Rehearse offline",
@@ -585,7 +594,14 @@ class EngineBackend:
                     lt.record(entry, result)
                 game_done(entry)
 
+            started: List[str] = []
+
+            def starting(entry) -> None:
+                started.append(entry.name)
+                show(f"[{len(started)}/{len(entries)}] {entry.name}")
+
             return lt.run_sequential_queue(entries, mode=lt.MODE_SMOKE, on_result=finished,
+                                           on_start=starting,
                                            on_progress=show, stop_event=self.cancel_event)
 
         def done(state) -> None:

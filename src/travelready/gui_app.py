@@ -65,6 +65,7 @@ def build(root: tk.Tk, backend=None, *, gamepad=None):
         wait()
 
     root.protocol("WM_DELETE_WINDOW", close)
+    app.on_close = close
     return app
 
 
