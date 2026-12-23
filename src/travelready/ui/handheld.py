@@ -15,6 +15,7 @@ from datetime import date, timedelta
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..apppaths import data_file
+from ..launch_tester import redact
 from .gamepad import GamepadPoller
 from .model import PRESETS, Backend, Game, Status
 from .theme import THEME, make_card
@@ -132,7 +133,7 @@ class HandheldApp(tk.Frame):
         """Something broke: keep a record for a report, say so in plain words."""
         try:
             with open(data_file("error.log"), "a", encoding="utf-8") as log:
-                log.write("".join(traceback.format_exception(exc)))
+                log.write(redact("".join(traceback.format_exception(exc))))
         except OSError:
             pass
         if self._overlay_kind != "progress":        # a run carries on behind its own screen

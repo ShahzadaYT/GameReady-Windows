@@ -1053,7 +1053,7 @@ def _store_waiting(entry: GameEntry, table: ProcessTable) -> str:
 
 def redact(text: str) -> str:
     """``text`` without the Windows account name, for logs that get sent on."""
-    return re.sub(r"(?i)([a-z]:\\users\\)[^\\'\"]+", r"\1<user>", text)
+    return re.sub(r"(?i)([a-z]:[\\/]{1,2}users[\\/]{1,2})[^\\/'\"\r\n]+", r"\1<user>", text)
 
 
 def _reference(table: ProcessTable, pid: Optional[int],

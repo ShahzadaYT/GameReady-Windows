@@ -336,3 +336,12 @@ def test_every_text_colour_can_be_read():
     for fg, bg in pairs:
         a, b = sorted((light(fg), light(bg)), reverse=True)
         assert (a + 0.05) / (b + 0.05) >= 4.5, (fg, bg)
+
+
+def test_the_error_log_does_not_name_the_account(ui, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("TRAVELREADY_DATA_DIR", str(tmp_path))
+    app, _ = ui
+    app.failed(PermissionError(13, "Access is denied", r"C:\Users\Secret Name\a\games.json"))
+    app.failed(RuntimeError(r"C:\Users\Secret Name"))
+    logged = (tmp_path / "error.log").read_text(encoding="utf-8")
+    assert "Secret" not in logged and "<user>" in logged and "games.json" in logged
