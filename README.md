@@ -1,306 +1,146 @@
 # TravelReady
 
-**Prepare your ROG Ally X for playing offline.**
+**Know which PC games will work offline before you travel.**
 
-Some PC games will not start without an internet connection unless their
-launcher has authenticated recently. You find out on the plane. TravelReady
-answers two questions before you leave:
+Some PC games will not start without the internet unless you opened them
+online recently. You usually find out on the plane. TravelReady starts your
+installed games one by one, checks that each one opens, closes it again, and
+then helps you prove which ones work in airplane mode.
 
-1. **Will my games actually work when I'm offline?**
-2. **Can I safely configure them using the best available ROG Ally recommendations?**
+It is made for Windows gaming handhelds such as the ROG Ally family, and works
+on other Windows 10 and 11 PCs too.
 
-It discovers your installed games, launches each one the way its launcher
-would, confirms the game process really started and survived, closes it again,
-and records the result. Then it can compare your current graphics settings
-against a ROG Ally Life profile and apply the changes it is certain are safe —
-after showing you the exact diff and taking a verified backup.
+![The Trip screen: one main button and the offline status of every game](docs/images/trip-prepare.png)
 
-Designed for the **ASUS ROG Ally X**; also useful on other Windows handhelds.
+*The pictures on this page show made-up games.*
 
----
+## Download
 
-## What it does
+**[Download TravelReady.exe (0.6.0 beta 1)](https://github.com/ShahzadaYT/GameReady-Windows/releases/download/v0.6.0-beta.1/TravelReady.exe)**
+· [release notes and checksum](https://github.com/ShahzadaYT/GameReady-Windows/releases/tag/v0.6.0-beta.1)
 
-```
-DISCOVER → PREPARE → LAUNCH → VERIFY → CLEAN UP → OPTIMISE → VERIFY → READY FOR TRAVEL
-```
+It is one portable program for 64-bit Windows 10 or 11. There is nothing to
+install: put it in any folder and open it.
 
-- Discovers games from **Steam, Epic, EA, Ubisoft, Xbox / Game Pass, GOG,
-  Battle.net**, Start-menu shortcuts and folders you choose
-- Organises them into launcher tabs with live counts
-- Launches and **verifies** each game actually started — `CreateProcess`
-  succeeding is never reported as a pass
-- Closes what it started, gracefully first, and reports anything it could not
-- Tracks readiness: READY / STALE / ATTENTION / MANUAL / UNTESTED
-- Produces a trip report and keeps a history
-- Compares current vs. recommended game settings and applies only the safe ones
+> **This is a beta.** It has not been tested on a handheld or with real games
+> yet. The current stable version is
+> [0.4.0](https://github.com/ShahzadaYT/GameReady-Windows/releases/tag/v0.4.0),
+> which has the older screens and
+> [its own guide](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.4.0/README.md).
 
-## Download and run
+**"Windows protected your PC".** TravelReady is not code-signed yet, so Windows
+may show this the first time. Choose **More info**, then **Run anyway**. Only
+download it from this page or this project's
+[Releases](https://github.com/ShahzadaYT/GameReady-Windows/releases). To check
+the file, compare its SHA-256 with the one in the release notes:
 
-TravelReady is a single portable program. There is nothing to install and
-nothing else to download.
-
-**You need:** Windows 10 or 11, 64-bit. An internet connection is only needed
-to download game-settings recommendations; checking your games does not need
-one.
-
-1. Open the [Releases](../../releases/latest) page and download
-   **`TravelReady.exe`**.
-2. Put it anywhere you like, for example in a `TravelReady` folder in your
-   Documents.
-3. Double-click it.
-
-**"Windows protected your PC".** TravelReady is not code-signed yet, so
-Windows SmartScreen may show this warning the first time. Choose **More info**,
-then **Run anyway**. To check you have the genuine file, compare its SHA-256
-checksum with the one listed in the release notes. In PowerShell:
-
-```
+```powershell
 Get-FileHash .\TravelReady.exe -Algorithm SHA256
 ```
 
-### First run
+## What it does
 
-1. Press **Re-scan**. TravelReady looks for games from Steam, Xbox / Game Pass,
-   EA, Epic, Ubisoft, GOG and Battle.net. Scanning only reads; it does not
-   start anything.
-2. Press **Prepare for Travel**. It lists the games it is about to start and
-   asks before starting any. To check just a few, select them and press
-   **Test selected** instead. Each game is opened the way its launcher would
-   open it, checked, and closed again (you can turn off closing in
-   **Settings**).
-3. Games marked **Ready** started successfully. For anything else, select the
-   game and read the **Details** panel: it says what is wrong and what to do.
+- **Finds your games** from Steam, Xbox / Game Pass, EA, Epic, Ubisoft, GOG and
+  Battle.net, and from folders you add
+- **Prepares them in one run:** starts each game through its store where it
+  can, checks that it opened, and closes it before starting the next one. You
+  can continue a run that was interrupted.
+- **Shows an offline status for each game**, with the reason and what to do
+- **Tests games in airplane mode**, so you know which ones really start without
+  the internet
+- **Suggests graphics settings** with three presets: Battery (30 fps),
+  Balanced (40 fps, or 30) and Performance (60 fps)
+- **Works with a controller:** D-pad or left stick, A, B, X, LB and RB
 
-TravelReady never changes a game's settings unless you press **Apply safe
-settings** and approve the exact change, and it backs the file up first.
+## Before a trip
 
-### If something goes wrong
+1. Connect the charger and the internet. Open each store app once and check
+   that you are signed in.
+2. In the Xbox app, turn on **Settings > App > Offline permissions**.
+3. Open TravelReady. On **Trip**, press **Scan for games**.
+4. Press **Prepare games**, set the day you are back, check the list and
+   choose **Start**. Leave the device alone until it finishes. A large library
+   can take hours, so overnight is a good time.
+5. Look at any game marked **Needs you** and follow what it says.
+6. Choose **Rehearse offline** and turn on airplane mode when asked. Games that
+   start are marked **Proven offline**.
 
-- Press **Diagnostics** in the toolbar. It checks TravelReady, Windows, your
-  launchers and your library, and can repair TravelReady's own files.
-- The **Diagnostics** tab in the right-hand panel has **Copy log**, **Save
-  log…** and **Open data folder**. A saved log replaces your Windows account
-  name with `%USERNAME%`, so it is safe to attach to a bug report.
-- Report problems on the [Issues](../../issues) page, with the saved log.
+![Preparing: the current game, how many are done and the time left](docs/images/progress.png)
 
-### Where TravelReady keeps its data
+### What each status means
 
-Everything TravelReady writes, including your game list, test history, settings
-backups and downloaded recommendations, is in:
+| Status | Meaning |
+|---|---|
+| **Proven offline** | It started with the internet off |
+| **Launched online** | It started online. It has not been tried offline yet |
+| **Not prepared yet**, **Launch again** | **Prepare** takes care of it |
+| **Needs you** | You have to do something, such as sign in |
+| **Expires before you're back** | The store's offline time runs out during your trip |
+| **Won't work offline** | It failed offline, or is marked as not playable offline |
+
+EA and Game Pass games have to go online every 30 days, and Xbox games you own
+once a year. The other stores publish no number, so TravelReady does not show
+one.
+
+"Started" means the game opened a window that stayed up. It does not mean the
+game reached its menu.
+
+## Graphics settings
+
+![A game's page: offline status on the left, suggested settings on the right](docs/images/game.png)
+
+Pick a preset and TravelReady suggests settings for your device. For now they
+are advice to set in the game's own menu: TravelReady **cannot change any
+game's settings by itself yet**. Most values are estimates and are labelled as
+such. It does not change your device's power mode.
+
+## Safety and anti-cheat
+
+- It never edits the settings of a game that has, or may have, anti-cheat, and
+  never force-closes one.
+- It adds nothing to any game, and does not bypass DRM, store sign-in or
+  anti-cheat.
+- It leaves store apps and anti-cheat programs running and untouched.
+
+More detail:
+[docs/SAFETY.md](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.6.0-beta.1/docs/SAFETY.md).
+
+## If something goes wrong
+
+- **A game is missing:** open **Games > Add or manage**. You can add a folder,
+  or look in **Hidden games and other programs**.
+- **Something does not work:** open **Settings > Trip tools and diagnostics >
+  Diagnostics**.
+- **Report a problem:** open an
+  [issue](https://github.com/ShahzadaYT/GameReady-Windows/issues) and attach
+  `launch.log` from the folder below. Your Windows account name is removed from
+  it, but it lists your games and folders, so read it first.
+
+Everything TravelReady saves is in `%LOCALAPPDATA%\TravelReady`. To remove the
+app, delete `TravelReady.exe` and that folder.
+
+**Want to help test the beta?** Follow the
+[test steps](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.6.0-beta.1/docs/DEVICE_TEST.md).
+
+## For developers
+
+The new version is not on the `main` branch yet; `main` still holds 0.4.0. To
+run 0.6.0 from source you need Python 3.11 or later:
 
 ```
-%LOCALAPPDATA%\TravelReady
-```
-
-Paste that into the File Explorer address bar to open it, or use **Open data
-folder**.
-
-### Removing TravelReady
-
-1. Close TravelReady.
-2. Delete `TravelReady.exe`.
-3. Delete the `%LOCALAPPDATA%\TravelReady` folder.
-
-Nothing else is left behind: TravelReady makes no registry entries and installs
-no services. If you applied game settings and want the old ones back, use
-**Restore backup** in the **Game settings** panel before deleting the folder,
-because the backups are kept in it.
-
-### Using the command line with TravelReady.exe
-
-`TravelReady.exe` is a windowed program, so typed into a terminal it shows no
-output. To use its commands, send the output to a file and open that:
-
-```
-.\TravelReady.exe doctor > doctor.txt
-```
-
-Most people never need this: **Diagnostics** does the same in the window.
-
-### Known issues in 0.4.0
-
-- **Text can look small on a scaled display**, for example at 150% scaling.
-- **Not yet tested on an ROG Ally.** This release has been tested on a Windows
-  11 desktop and on GitHub's Windows build machines. Touch use, launching real
-  Xbox and EA games, and applying settings on the device are still to be
-  confirmed. See [docs/HARDWARE_VALIDATION.md](docs/HARDWARE_VALIDATION.md).
-
-## Command line (from source)
-
-The command line needs Python 3.11 or later:
-
-```
-git clone https://github.com/ShahzadaYT/GameReady-Windows
+git clone --branch v0.6.0-beta.1 https://github.com/ShahzadaYT/GameReady-Windows
 cd GameReady-Windows
-python run.py              # GUI
-python run.py --help       # CLI
+python run.py              # the window
+python run.py --help       # the command line
 ```
 
-```
-python run.py scan                 # find installed games
-python run.py ready                # what is ready to travel, and why not
-python run.py prepare              # prepare everything that is not
-python run.py prepare --resume     # continue an interrupted run
-python run.py doctor               # diagnose anything that is not working
-```
-
-After `pip install -e .`, the same commands are available as `travelready ...`,
-which the examples below use.
-
-`travelready ready "Cyberpunk 2077"` shows every check for one game:
+Run the tests, then build the program:
 
 ```
-CYBERPUNK 2077
-
-READY WITH WARNINGS
-
-✓ Installed
-✓ GOG available
-✓ Launch target discovered
-✓ Launch can be verified — known process name
-✓ Launcher sign-in — GOG games are DRM-free, no sign-in is needed offline
-✓ Launched successfully while online
-✓ Offline play supported
-⚠ ROG Ally Life profile — no recommendation published for this game
-
-What to do:
-  1. Run 'travelready settings update' while you are online.
+pip install -e ".[dev]" pyinstaller
+python -m pytest
+pyinstaller travelready.spec
 ```
 
-Settings and launch readiness are **separate**: a game with no published
-profile is still ready to travel.
-
-Settings:
-
-```
-travelready settings show    "Cyberpunk 2077"   # read-only comparison
-travelready settings dry-run "Cyberpunk 2077"   # the exact diff a write would make
-travelready settings apply   "Cyberpunk 2077"   # asks before changing anything
-travelready settings restore "Cyberpunk 2077"   # put the backup back
-```
-
-## Launchers are not all the same
-
-Each launcher is treated according to how it actually behaves.
-
-| Launcher | Launch route | How a start is verified |
-|---|---|---|
-| Steam | `steam://rungameid/<id>` | process name from the app manifest |
-| Epic | `com.epicgames.launcher://apps/<id>` | executable from the Epic manifest |
-| EA | `link2ea://launch/<id>` | process name and install folder resolved from the EA registry |
-| Ubisoft / GOG / Battle.net | installed executable | process name, install folder |
-| **Xbox / Game Pass** | `shell:AppsFolder\<AppUserModelID>` | process name from the package manifest or `C:\XboxGames`, else honest manual confirmation |
-
-Settings and launch readiness are **separate**: a game with no published
-profile is still ready to travel. `travelready report --settings` shows both
-columns side by side.
-
-**Xbox games are launched automatically.** Launch and verification are separate
-capabilities: a game can be started for you while being honestly reported as
-manually verified, rather than refusing to start it at all.
-
-## Game settings
-
-ROG Ally Life (<https://rogallylife.com/>) is the **primary** source of
-recommended per-game settings. TravelReady syncs them into a local cache,
-matches them to your installed games, and independently decides what it is
-allowed to change.
-
-> ROG Ally Life is a community source. It is **not** ASUS, and TravelReady
-> never presents it as official ASUS guidance.
-
-```
-travelready settings update                        # sync the local cache
-travelready settings coverage --detail             # what is covered, what is not
-travelready settings search "Clair Obscur"         # find it in the cache
-travelready settings source "Clair Obscur: Expedition 33"   # raw record + attribution
-travelready settings show   "Clair Obscur: Expedition 33" --mode battery
-```
-
-The cache works offline, which is the point — sync before you travel and the
-recommendations come with you.
-
-### Performance profiles
-
-A game usually has several, and the highest-power one is rarely what you want
-on a plane. Pick the mode and TravelReady picks the profile, showing its
-reasoning and what else was published:
-
-| Mode | Prefers |
-|---|---|
-| `--mode battery` | the lowest published wattage |
-| `--mode balanced` | around 18W, the site's balance point |
-| `--mode performance` | the highest published wattage |
-| `--max-watts 18` | never above that wattage |
-
-If the source publishes nothing suitable, TravelReady says so rather than
-inventing a profile between two real ones.
-
-### Attribution
-
-Every recommendation keeps its source, URL, retrieval time, the source's own
-last-updated date and the parser version, and the GUI's **View source** button
-opens the exact page a number came from.
-
-You can still keep your own profiles, and a locally imported one always wins
-over the synced data:
-
-```
-travelready profile-template "Cyberpunk 2077" > cyberpunk.json
-travelready profile-import cyberpunk.json
-```
-
-### What gets changed
-
-Every proposed change is classified `SAFE`, `CAUTION`, `MANUAL`,
-`RESEARCH_REQUIRED` or `BLOCKED`. No percentages, no "probably safe". Only
-`SAFE` can be applied, only after you approve it, and only after a verified
-backup. Device-wide settings — TDP, fan profile, VRAM, Armoury Crate, Adrenalin,
-Windows power plans — are `MANUAL`: shown, never changed.
-
-Your config files keep their comments, ordering, duplicate keys, unknown keys,
-encoding and line endings, byte for byte. Only the value you approved changes.
-
-## Safety
-
-TravelReady does **not** bypass DRM, launcher authentication or anti-cheat. It
-uses the normal launch paths and watches for the game's process.
-
-It never modifies, disables, stops, patches, renames, deletes, injects into or
-hooks anti-cheat, DRM, anti-tamper, executables, DLLs, drivers, services,
-protected processes, firmware or Windows security — and it is built so that
-targeting those is difficult rather than merely discouraged. There is no
-"force apply".
-
-Full detail: **[docs/SAFETY.md](docs/SAFETY.md)**.
-
-## Documentation
-
-| | |
-|---|---|
-| [docs/SAFETY.md](docs/SAFETY.md) | What TravelReady will and will not touch, and how that is enforced |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Module layout and the read-only / write split |
-| [docs/ENGINEERING_ASSESSMENT.md](docs/ENGINEERING_ASSESSMENT.md) | Audit of the previous builds and the root causes of the Xbox and EA regressions |
-| [docs/ROGALLYLIFE.md](docs/ROGALLYLIFE.md) | How the source is structured, retrieved, matched, cached and mapped |
-| [docs/AUDIT.md](docs/AUDIT.md) | The pre-hardware audit: what was dead, duplicated, fragile or missing |
-| [docs/HARDWARE_VALIDATION.md](docs/HARDWARE_VALIDATION.md) | What is code-verified vs. what still needs the device |
-
-## Development
-
-```
-pip install -e ".[dev]"
-python -m pytest              # the full suite (hardware tests deselected)
-pytest -m hardware            # the cases that need a real device
-```
-
-Building the Windows executable:
-
-```
-pip install pyinstaller
-pyinstaller travelready.spec  # -> dist/TravelReady.exe
-```
-
----
-
-**Version** 0.4.0 · **Platform** Windows · **Target** ASUS ROG Ally X · **Licence** [MIT](LICENSE)
+See [docs/ARCHITECTURE.md](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.6.0-beta.1/docs/ARCHITECTURE.md)
+for how the code is laid out. Released under the [MIT licence](LICENSE).
