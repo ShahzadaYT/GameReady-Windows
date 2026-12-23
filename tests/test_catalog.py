@@ -1,6 +1,7 @@
 """Phase 4: per-game JSON, the three presets and the three-step choice."""
 
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,11 @@ def game_dict(**config_extra):
             },
         },
     }
+
+
+@pytest.fixture(autouse=True)
+def _network_up():
+    C.retry_network()
 
 
 @pytest.fixture
@@ -323,3 +329,126 @@ def test_a_slower_chips_report_is_marked(world):
 ])
 def test_radeon_integrated_names_follow_a_rule(name, kind):
     assert classify_gpu_vendor_and_type(name) == ("amd", kind)
+
+
+# -- finding a report for a game from another store ---------------------------
+
+def payload(fps="60 FPS", shadows="High"):
+    return {"reports": [{"html_url": "https://example.com/r", "data": {
+        "device": "Valve Steam Deck OLED", "target_framerate": fps,
+        "game_graphics_settings": f"- **SHADOW QUALITY:** {shadows}"}}]}
+
+
+class Net:
+    """Stands in for both services and remembers what was asked."""
+
+    def __init__(self, reports=None, items=(), error=None):
+        self.urls, self.reports, self.items, self.error = [], reports, list(items), error
+
+    def __call__(self, url, timeout):
+        self.urls.append(url)
+        if self.error:
+            raise self.error
+        if "storesearch" in url:
+            return {"items": self.items}
+        return self.reports or {"reports": []}
+
+
+def epic(name="Test Game"):
+    return GameEntry(name=name, launcher="epic", launch_target="com.epicgames.launcher://apps/x")
+
+
+def look(entry, net, world, preset="balanced", **kw):
+    return C.preview(entry, preset, device="rog_ally_x", games_dir=world.games,
+                     fetcher=net, **kw)
+
+
+def test_another_stores_copy_uses_the_game_files_steam_id(world):
+    net = Net(payload())
+    p = look(epic(), net, world)
+    assert "Deck Verified" in p.source and not p.can_apply        # path is Steam's
+    assert len(net.urls) == 1 and net.urls[0].endswith("appid=1091500")
+
+
+def test_without_a_game_file_the_exact_title_is_looked_up_once(world):
+    net = Net(payload(), items=[{"id": 1, "name": "Some Game II"},
+                                {"id": 2, "name": "Some Game Remastered"},
+                                {"id": 77, "name": "Some Game\u2122"}])
+    for _ in range(2):
+        assert "Deck Verified" in look(epic("Some Game"), net, world).source
+    assert "storesearch" in net.urls[0]
+    assert len(net.urls) == 2 and net.urls[1].endswith("appid=77")
+
+
+def test_a_near_title_is_not_a_match(world):
+    net = Net(payload(), items=[{"id": 5, "name": "The Witcher 3: Wild Hunt"}])
+    assert look(epic("The Witcher 3"), net, world).source == C.ESTIMATE
+    assert look(epic("The Witcher 3"), net, world).source == C.ESTIMATE
+    assert len(net.urls) == 1                                     # "none" is remembered
+
+
+# -- a report only serves the frame rate it reached ---------------------------
+
+@pytest.mark.parametrize("stated,used", [
+    ("30 FPS", {"battery"}), ("<30 FPS", set()), ("60+ FPS", {"battery", "balanced",
+                                                              "performance"}),
+    ("", {"battery", "balanced"}), ("40 FPS", {"battery", "balanced"}),
+])
+def test_report_serves_only_presets_it_reached(world, stated, used):
+    reports = C.parse_reports(payload(stated))
+    got = {name for name in C.PRESETS
+           if "Deck Verified" in preview(world, name, reports=reports).source}
+    assert got == used
+
+
+def test_source_states_the_frame_rate(world):
+    p = preview(world, "battery", reports=C.parse_reports(payload("30 FPS")))
+    assert "Steam Deck OLED, 30 fps" in p.source
+    p = preview(world, "battery", reports=C.parse_reports(payload("")))
+    assert "frame rate not stated" in p.source
+
+
+@pytest.mark.parametrize("shadows", ["Ultra", "High", "Low"])
+@pytest.mark.parametrize("stated", ["30 FPS", "40 FPS", "60 FPS", ""])
+def test_battery_is_never_heavier_than_performance(world, shadows, stated):
+    reports = C.parse_reports(payload(stated, shadows))
+    rank = ["off", "low", "medium", "high", "ultra"].index
+    got = [rank(rows(preview(world, name, reports=reports))["shadow_quality"].proposed)
+           for name in C.PRESETS]
+    assert got == sorted(got)
+
+
+# -- not asking again ----------------------------------------------------------
+
+def test_a_game_with_no_report_is_asked_about_once(world):
+    for error in (None, urllib.error.HTTPError("u", 404, "no", {}, None)):
+        net = Net(error=error)
+        for _ in range(3):
+            C.fetch_reports("12" if error else "11", fetcher=net, cache_dir=world.tmp)
+        assert len(net.urls) == 1
+
+
+def test_after_a_connection_failure_nothing_more_is_tried(world):
+    net = Net(error=urllib.error.URLError("down"))
+    look(world.entry, net, world)
+    look(epic("Another"), net, world)
+    assert len(net.urls) == 1
+    C.retry_network()
+    look(epic("Another"), net, world)
+    assert len(net.urls) == 2
+
+
+@pytest.mark.parametrize("presets", [("balanced", "battery", "performance"),
+                                     ("balanced", "battery", "balanced")])
+def test_undo_walks_back_one_change_at_a_time_and_then_stops(world, presets):
+    kw = dict(table=world.table, backup_dir=world.tmp / "b", log_path=world.tmp / "log.json")
+    history = [world.ini.read_bytes()]
+    for name in presets:
+        C.apply(world.entry, preview(world, name), **kw)
+        history.append(world.ini.read_bytes())
+    for earlier in reversed(history[:-1]):
+        C.undo(world.entry, games_dir=world.games, **kw)
+        assert world.ini.read_bytes() == earlier
+    with pytest.raises(tx.TransactionError):
+        C.undo(world.entry, games_dir=world.games, **kw)
+    assert world.ini.read_bytes() == ORIGINAL

@@ -176,8 +176,12 @@ def _lookup_steam_appid_online(
     title: str,
     fetcher: Optional[Callable[[str, float], Optional[dict]]] = None,
     timeout: float = 4.0,
+    exact: bool = False,
 ) -> Tuple[str, str]:
-    """Query Steam Store Search for an exact AppID when none is known locally."""
+    """Query Steam Store Search for an exact AppID when none is known locally.
+
+    ``exact`` accepts only the same title, ignoring case, punctuation and trademarks.
+    """
     if not title:
         return "", ""
     encoded = urllib.parse.quote_plus(title)
@@ -197,7 +201,9 @@ def _lookup_steam_appid_online(
     for item in data.get("items") or []:
         cand_name = str(item.get("name") or "")
         cand_id = str(item.get("id") or "")
-        if cand_id.isdigit() and titles_match_strict(title, cand_name):
+        same = (normalize_game_title(title).replace(" ", "")
+                == normalize_game_title(cand_name).replace(" ", ""))
+        if cand_id.isdigit() and (same if exact else titles_match_strict(title, cand_name)):
             return cand_id, cand_name
     return "", ""
 
