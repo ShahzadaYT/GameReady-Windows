@@ -311,7 +311,7 @@ def test_a_game_never_launched_needs_action():
     report = prep.assess(_identity(_entry()), env=offline_environment())
     first = report.check("first_launch")
     assert first.outcome == prep.FAIL
-    assert "Not launched yet" in first.reason
+    assert "Not started yet" in first.reason
     assert first.fix
 
 

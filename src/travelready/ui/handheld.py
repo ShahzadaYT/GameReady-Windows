@@ -17,7 +17,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 from ..apppaths import data_file
 from ..launch_tester import redact
 from .gamepad import GamepadPoller
-from .model import PRESETS, Backend, Game, Status
+from .model import NOT_PREPARED, PRESETS, Backend, Game, Status
 from .theme import THEME, make_card
 from .widgets import BODY, BOLD, RING, TITLE, Button, RowList, label, px, wrapped
 
@@ -52,7 +52,7 @@ def _day(value) -> str:
 
 
 def _pill(game: Game) -> Tuple[str, str]:
-    return (THEME.text_primary, THEME.bg_hover) if game.fresh else _PILL[game.status]
+    return (THEME.text_primary, THEME.bg_hover) if game.auto else _PILL[game.status]
 
 
 def summary(games: Sequence[Game]) -> str:
@@ -61,10 +61,13 @@ def summary(games: Sequence[Game]) -> str:
         (sum(g.status is Status.PROVEN for g in games), "proven", "proven"),
         (sum(g.status is Status.LAUNCHED for g in games), "launched online", "launched online"),
         (sum(g.status is Status.EXPIRES for g in games), "expires too soon", "expire too soon"),
-        (sum(g.status is Status.NEEDS_YOU and not g.fresh for g in games),
+        (sum(g.status is Status.NEEDS_YOU and not g.auto for g in games),
          "needs you", "need you"),
         (sum(g.status is Status.WONT_WORK for g in games), "won't work", "won't work"),
-        (sum(g.fresh for g in games), "not prepared yet", "not prepared yet"),
+        (sum(g.auto and g.reason != NOT_PREPARED for g in games),
+         "to launch again", "to launch again"),
+        (sum(g.auto and g.reason == NOT_PREPARED for g in games),
+         "not prepared yet", "not prepared yet"),
     ]
     return ", ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n)
 
@@ -314,7 +317,7 @@ class HandheldApp(tk.Frame):
         elif trip.next_step == "blocked":
             text = f"{trip.count} game{many} need{'s' if trip.count == 1 else ''} you"
             hint, command = "Open the first", None
-            first = next((g for g in games if g.status <= Status.EXPIRES and not g.fresh), None)
+            first = next((g for g in games if g.status <= Status.EXPIRES and not g.auto), None)
             if first:
                 command = lambda: self.show("game", first.id)
         elif trip.next_step == "prepare":
@@ -404,8 +407,11 @@ class HandheldApp(tk.Frame):
         wrapped(offline, game.badge, fg=fg, bg=bg, font=BOLD, padx=px(self, 8),
                 pady=px(self, 4)).pack(fill="x")
         wrapped(offline, game.explanation or game.reason).pack(fill="x", pady=px(self, 10))
-        rehearse = self._button(offline, "Rehearse offline",
-                                lambda: self._run(self.backend.rehearse, game.id), "rehearse")
+        if game.to_prepare:             # a rehearsal of it could only say nothing was done
+            text, command = "Prepare this game", lambda: self._run(self.backend.prepare, game.id)
+        else:
+            text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, game.id)
+        rehearse = self._button(offline, text, command, "rehearse")
         rehearse.pack(fill="x", side="bottom")
 
         card = self._card(cards, "Settings")
@@ -588,6 +594,11 @@ class HandheldApp(tk.Frame):
         if then:
             then()
 
+    def _cancel_hint(self, first: str) -> None:
+        """B takes the first button, so the hint says what that button says."""
+        what = "Close" if first in ("OK", "Close") else first
+        self.hints.configure(text=_keys(("D-pad", "Move"), ("A", "Select"), ("B", what)))
+
     def dialog(self, title: str, message: str,
                choices: Sequence[Tuple[str, Optional[Callable[[], None]]]] = (("OK", None),),
                ) -> None:
@@ -595,6 +606,7 @@ class HandheldApp(tk.Frame):
         card = self._open_overlay("dialog", title)
         wrapped(card, message).pack(fill="x")
         self._on_cancel = choices[0][1]
+        self._cancel_hint(choices[0][0])
         self._overlay_buttons(card, [
             (text, lambda a=action: self._close_overlay(a)) for text, action in choices
         ])
@@ -643,6 +655,7 @@ class HandheldApp(tk.Frame):
         if message:
             wrapped(card, message).pack(side="top", fill="x")
         self._on_cancel = buttons[0][1]
+        self._cancel_hint(buttons[0][0])
         self._overlay_buttons(card, [
             (text, lambda a=action: self._close_overlay(a)) for text, action in buttons
         ], side="bottom")

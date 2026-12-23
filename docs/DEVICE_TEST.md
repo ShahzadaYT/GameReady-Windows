@@ -48,7 +48,9 @@ Write down, per game:
 1. On **Trip**, open one game that worked in Part 1.
 2. Choose **Rehearse offline**, then **Airplane mode settings**. Turn airplane
    mode on, unplug any network cable and go back to TravelReady.
-3. Choose **Start** and wait until the game has opened and closed. The app says
+3. Choose **Start** and wait until the game has opened and closed.
+   (A game not yet started online shows **Prepare this game** instead; use
+   that first, with airplane mode off.) The app says
    how many were proven and which did not start.
 4. Do the same for one Xbox, one EA and one Ubisoft game if you have them.
 5. Turn airplane mode off again.

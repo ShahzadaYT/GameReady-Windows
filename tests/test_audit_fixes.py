@@ -287,26 +287,81 @@ def test_a_rehearsal_says_what_was_proven_and_what_failed(world, open_app,  # no
     assert "Proven offline: 1. Did not start: 1." in shown and "Beta Quest" in rows
 
 
-def test_not_prepared_yet_is_not_a_warning():
-    from travelready.ui.handheld import _pill
-    from travelready.ui.model import Game, Status
+def test_what_prepare_does_by_itself_is_not_a_warning(world, open_app):  # noqa: F811
+    from travelready.ui.handheld import _pill, summary
     from travelready.ui.theme import THEME
 
-    game = Game("a", "A", "Steam", Status.NEEDS_YOU, "not prepared yet")
-    assert game.badge == "Not prepared yet"
-    assert _pill(game) == (THEME.text_primary, THEME.bg_hover)
+    app, backend = open_app()
+    by_name = {i.canonical_title: i for i in backend.state.identities}
+    alpha = by_name["Alpha Game"].best_installation().entry       # started, not confirmed
+    games = {g.name: g for g in backend.trip().games}
+    assert not games["Alpha Game"].auto             # Prepare skips what it cannot close
+    for entry in backend.state.entries:
+        entry.expected_process = "game.exe"
+    games = {g.name: g for g in backend.trip().games}
+    again, xbox = games["Alpha Game"], games["Beta Quest"]
+    assert again.badge == "Launch again" and _pill(again) == (THEME.text_primary, THEME.bg_hover)
+    assert xbox.badge == "Needs you: allow Xbox offline" and _pill(xbox)[0] == THEME.warning
+    assert summary(backend.trip().games) == "1 needs you, 1 to launch again"
+    alpha.last_result = "FAIL"                                     # a failed start wants a look
+    failed = next(g for g in backend.trip().games if g.name == "Alpha Game")
+    assert failed.badge == "Needs you: last start failed" and not failed.auto
+    alpha.last_result = ""
+    fresh = next(g for g in backend.trip().games if g.name == "Alpha Game")
+    assert fresh.badge == "Not prepared yet" and fresh.auto
+    prepare_run.PrepareRun(causes={by_name["Alpha Game"].key: "Sign in to Steam"}).save()
+    stuck = next(g for g in backend.trip().games if g.name == "Alpha Game")
+    assert stuck.badge == "Needs you: sign in" and not stuck.auto
+    report = prepare_run.render_run_report(prepare_run.load_run(), backend.state.identities)
+    assert "Needs you: 2" in report
 
 
-def test_the_trip_screen_sums_up_the_library(ui):  # noqa: F811
-    from travelready.ui.handheld import summary
-    from travelready.ui.model import Game, Status
+def test_battle_net_says_to_try_it_offline():
+    from travelready.library import GameEntry
 
-    games = [Game("a", "A", "Steam", Status.PROVEN), Game("b", "B", "Steam", Status.PROVEN),
-             Game("c", "C", "Steam", Status.NEEDS_YOU, "sign in"),
-             Game("d", "D", "Steam", Status.NEEDS_YOU, "not prepared yet")]
-    assert summary(games) == "2 proven, 1 needs you, 1 not prepared yet"
+    entry = GameEntry(name="B", launcher="battlenet", online_launch_at=lt._now_iso(),
+                      last_result="PASS")
+    status = offline.evaluate(entry)
+    assert (status.short, status.launch_again) == ("try it offline", False)
+
+
+def test_a_game_never_started_is_prepared_from_its_page(world, open_app,  # noqa: F811
+                                                        monkeypatch):
+    offline.set_trip(return_date=(date.today() + timedelta(days=5)).isoformat(),
+                     xbox_offline_since=date.today().isoformat())
+    app, backend = open_app()
+    identity = next(i for i in backend.state.identities if i.canonical_title == "Alpha Game")
+    entry = identity.best_installation().entry
+    entry.last_result = ""
+    app.show("game", identity.key)
+    assert app.item("rehearse").text == "Prepare this game"
+    assert "Prepare it while you are online." in words(app)
+    planned = []
+    monkeypatch.setattr(backend, "_plan", lambda only=(): planned.append(list(only)))
+    press_on(app, "rehearse")
+    assert planned == [[identity.key]]
+    entry.online_launch_at, entry.last_result = lt._now_iso(), "PASS"
+    app.refresh()
+    assert app.item("rehearse").text == "Rehearse offline"
+
+
+def test_preparing_one_game_keeps_what_is_known_about_the_others(world, open_app):  # noqa: F811
+    app, backend = open_app()
+    one, other = backend.state.identities[:2]
+    prepare_run.PrepareRun(causes={other.key: "Sign in to Epic"}).save()
+    run = prepare_run.run_preparation([one], prepare_run.PrepareOptions(), plan=([one], {}),
+                                      launcher=lambda *a, **k: None)
+    assert run.causes[other.key] == "Sign in to Epic"
+
+
+def test_b_says_what_the_first_button_says(ui):  # noqa: F811
     app, _ = ui
-    assert "proven" in words(app)
+    app.choose("Trip report", [("line",)], columns=(0.0,), buttons=(("Close", None),))
+    assert "B  Close" in app.hints.cget("text")
+    app.dialog("Done", "Finished.")
+    assert "B  Close" in app.hints.cget("text")
+    app.dialog("Sure?", "?", (("Cancel", None), ("Go", None)))
+    assert "B  Cancel" in app.hints.cget("text")
 
 
 def test_games_that_need_you_open_the_first_one(ui):  # noqa: F811

@@ -265,7 +265,10 @@ def test_the_report_is_short_and_speaks_like_the_trip_screen(identities, tmp_pat
             name, number = line.strip().rsplit(": ", 1)
             counted[name] = int(number)
     trip = offline.Trip.load()
-    real = [pr.trip_status(g, trip, run.causes.get(g.key, "")).status for g in games]
+    real = [(g, pr.trip_status(g, trip, run.causes.get(g.key, ""))) for g in games]
+    auto = sum(pr.handled(g, s) for g, s in real)        # counted apart, as on Trip
+    assert counted.pop("Prepare will launch these", 0) == auto
+    real = [s.status for g, s in real if not pr.handled(g, s)]
     assert counted == {s: real.count(s) for s in offline.STATUSES if s in real}
     assert list(counted) == [s for s in offline.STATUSES if s in real]      # worst first
     assert "    sign in: 1" in lines

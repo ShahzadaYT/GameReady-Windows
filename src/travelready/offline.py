@@ -152,6 +152,8 @@ class GameStatus:
     launch_again: bool = False
     #: A few words for a badge; ``reason`` is the full sentence.
     short: str = ""
+    #: Something only the user can do, so another launch alone will not fix it.
+    user: bool = False
 
 
 def unsupported(entry) -> bool:
@@ -169,8 +171,8 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
     online = _when(entry.online_launch_at)
     proven = _when(entry.offline_verified_at)
 
-    def needs(short: str, reason: str, again: bool = True) -> GameStatus:
-        return GameStatus(NEEDS_YOU, reason, launch_again=again, short=short)
+    def needs(short: str, reason: str, again: bool = True, user: bool = False) -> GameStatus:
+        return GameStatus(NEEDS_YOU, reason, launch_again=again, short=short, user=user)
 
     if unsupported(entry):
         return GameStatus(WONT_WORK, "This game is marked as not playable offline.")
@@ -180,12 +182,12 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
                           f"{failed.astimezone():%d %b}.", launch_again=True)
     if result in _FAILED:
         return needs("last start failed", "The last start took too long."
-                     if result == "TIMEOUT" else "The last start did not work.")
+                     if result == "TIMEOUT" else "The last start did not work.", user=True)
     if launcher == "xbox":
         allowed = _when(trip.xbox_offline_since)
         if allowed is None:
             return needs("allow Xbox offline", "Turn on Xbox app > Settings > App > Offline permissions "
-                         "enabled, then launch this game again.")
+                         "enabled, then launch this game again.", user=True)
         if online is None or online < allowed:
             return needs("launch it again", "Not launched online since Offline permissions were turned "
                          "on; launches from before that do not count.")
@@ -201,10 +203,10 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
             return needs("launch it again", "Launched, not confirmed online. Launch it again.")
         if result:
             return needs("not checked yet", "Confirmed by you, not checked by TravelReady.")
-        return needs("not prepared yet", "Not launched yet.")
+        return needs("not prepared yet", "Not started yet. Prepare it while you are online.")
     if launcher == "battlenet" and proven is None:
-        return needs("needs internet", "Needs internet. Only an offline rehearsal can show this game "
-                     "works without it.", again=online is None)
+        return needs("try it offline", "Needs internet. Only an offline rehearsal can show this game "
+                     "works without it.", again=online is None, user=True)
 
     days = rule.owned_days if rule.owned_days and entry.ownership == "owned" else rule.days
     expires = None

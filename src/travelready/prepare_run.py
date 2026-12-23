@@ -319,14 +319,18 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
             on_progress(message)
 
     by_key = {identity.key: identity for identity in identities}
-    run = load_run(run_path) if options.resume else None
-    if run is not None and run.resumable:
+    run = load_run(run_path)
+    if options.resume and run is not None and run.resumable:
         note(f"Resuming: {run.completed} of {run.total} already done.")
         run.status = STATUS_RUNNING
     else:
         targets, skipped = plan or plan_run(identities, options, env=env,
                                             resolver=resolver)
-        run = PrepareRun(planned=[i.key for i in targets], skipped=skipped)
+        planned = [i.key for i in targets]
+        # A run of a few games must not forget what the last one saw of the others.
+        causes = {k: v for k, v in (run.causes if run else {}).items()
+                  if k not in planned and k not in skipped}
+        run = PrepareRun(planned=planned, skipped=skipped, causes=causes)
         for key, reason in skipped.items():
             note(f"Skipping {by_key[key].canonical_title if key in by_key else key}: {reason}")
     def keep() -> None:
@@ -473,11 +477,22 @@ def _launch_and_verify(identity: GameIdentity, options: PrepareOptions,
 def trip_status(identity: GameIdentity, trip, cause: str = "") -> offline.GameStatus:
     """A game's status in the words the Trip screen and the run report use."""
     status = offline.game_status(identity, trip)
-    if status.status != offline.NEEDS_YOU or not cause or cause.startswith(UNCLOSABLE):
+    if status.status != offline.NEEDS_YOU or not cause:
         return status
+    if cause.startswith(UNCLOSABLE):
+        return replace(status, user=True)
     # What the last run saw beats what can be guessed from the record.
     short = "sign in" if cause.startswith("Sign in") else status.short
-    return replace(status, short=short, reason=f"{cause}. {status.reason}")
+    return replace(status, short=short, reason=f"{cause}. {status.reason}", user=True)
+
+
+def handled(identity: GameIdentity, status: offline.GameStatus) -> bool:
+    """Whether Prepare sorts this game out by itself, with nothing for the user to do."""
+    from .launch_tester import can_auto_close
+
+    installation = identity.best_installation()
+    return (status.status == offline.NEEDS_YOU and status.launch_again and not status.user
+            and installation is not None and can_auto_close(installation.entry)[0])
 
 
 def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> str:
@@ -504,6 +519,8 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> st
 
     trip = offline.Trip.load()
     statuses = [trip_status(i, trip, run.causes.get(i.key, "")) for i in identities]
+    auto = [s for i, s in zip(identities, statuses) if handled(i, s)]
+    statuses = [s for i, s in zip(identities, statuses) if not handled(i, s)]
     lines += ["", "Offline status:"]
     for name in offline.STATUSES:                       # worst first, as on Trip
         these = [s for s in statuses if s.status == name]
@@ -513,4 +530,6 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> st
         if name == offline.NEEDS_YOU:
             reasons = Counter(s.short for s in these if s.short)
             lines += [f"    {short}: {n}" for short, n in reasons.most_common()]
+    if auto:
+        lines.append(f"  Prepare will launch these: {len(auto)}")
     return "\n".join(lines)

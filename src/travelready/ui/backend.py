@@ -210,7 +210,9 @@ class EngineBackend:
         inst = identity.best_installation()
         return Game(identity.key, identity.canonical_title,
                     _store(inst.entry.launcher if inst else ""),
-                    Status(offline.STATUSES.index(status.status)), status.short, status.reason)
+                    Status(offline.STATUSES.index(status.status)), status.short, status.reason,
+                    prepare_run.handled(identity, status),
+                    status.launch_again and status.status != offline.WONT_WORK)
 
     def _causes(self) -> Dict[str, str]:
         run = prepare_run.load_run()
@@ -232,7 +234,7 @@ class EngineBackend:
             step, count = "scan", 0
         elif launchable:
             step, count = "prepare", launchable
-        elif any(s.status == offline.LAUNCHED or s.short == "needs internet" for s in statuses):
+        elif any(s.status == offline.LAUNCHED or s.short == "try it offline" for s in statuses):
             step, count = "rehearse", 0
         else:
             count = sum(1 for g in games if g.status <= Status.EXPIRES)
@@ -427,8 +429,9 @@ class EngineBackend:
     def set_return_date(self, day: Optional[date]) -> None:
         offline.set_trip(return_date=day.isoformat() if day else "")
 
-    def prepare(self) -> None:
-        """Ask for the date, plan once, show that list, run exactly it."""
+    def prepare(self, game_id: Optional[str] = None) -> None:
+        """Ask for the date, plan once, show that list, run exactly it. One game or all."""
+        only = [game_id] if game_id else []
         if not self.state.identities:
             self.scan()
             return
@@ -437,30 +440,34 @@ class EngineBackend:
             def chosen(day) -> None:
                 self.set_return_date(day)
                 self.app.refresh()
-                self._ask_xbox()
+                self._ask_xbox(only)
 
             self.app.pick_date("When are you back?", None, chosen,
                                extra=("No date", lambda: chosen(None)))
             return
-        self._ask_xbox()
+        self._ask_xbox(only)
 
-    def _ask_xbox(self) -> None:
+    def _ask_xbox(self, only: Sequence[str] = ()) -> None:
+        def plan() -> None:
+            self._plan(only)
+
         if (offline.Trip.load().xbox_offline_since
-                or not any(e.launcher == "xbox" for e in self._entries())):
-            self._plan()
+                or not any(e.launcher == "xbox" for e in
+                           ([self._entry(only[0])] if only else self._entries()))):
+            plan()
             return
 
         def since(day: date) -> None:
             offline.set_trip(xbox_offline_since=day.isoformat())
-            self._plan()
+            plan()
 
         self.app.dialog(
             "Xbox offline play",
             "Is Xbox app > Settings > App > Offline permissions enabled on this device? "
             "Only launches after it was turned on count.",
-            (("Cancel", None), ("Not yet", self._plan),
+            (("Cancel", None), ("Not yet", plan),
              ("On from today", lambda: since(date.today())),
-             ("On since earlier", self._ask_xbox_date)))
+             ("On since earlier", lambda: self._ask_xbox_date(plan))))
 
     def _ask_xbox_date(self, then: Optional[Callable[[], None]] = None) -> None:
         def chosen(day: date) -> None:

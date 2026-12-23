@@ -35,7 +35,7 @@ STATUS_TEXT = {
 
 
 BADGE_REASON = 28
-#: The one "needs you" the main button takes care of, so it is not a warning.
+#: The reason of a game that was never launched.
 NOT_PREPARED = "not prepared yet"
 
 
@@ -47,15 +47,13 @@ class Game:
     status: Status
     reason: str = ""        # a few words, shown after "Needs you: "
     explanation: str = ""   # the full sentence, for the game page
-
-    @property
-    def fresh(self) -> bool:
-        return self.status is Status.NEEDS_YOU and self.reason == NOT_PREPARED
+    auto: bool = False      # Prepare sorts it out by itself: not a warning
+    to_prepare: bool = False    # still has to be launched online
 
     @property
     def badge(self) -> str:
-        if self.fresh:
-            return "Not prepared yet"
+        if self.auto:
+            return "Not prepared yet" if self.reason == NOT_PREPARED else "Launch again"
         text = STATUS_TEXT[self.status]
         # A sentence does not fit a badge; the game page shows it instead.
         if self.status is Status.NEEDS_YOU and 0 < len(self.reason) <= BADGE_REASON:
@@ -140,7 +138,7 @@ class Backend(Protocol):
     def game_page(self, game_id: str) -> GamePage: ...
     def app_settings(self) -> AppSettings: ...
 
-    def prepare(self) -> Optional[str]: ...
+    def prepare(self, game_id: Optional[str] = None) -> Optional[str]: ...
     def rehearse(self, game_id: Optional[str]) -> Optional[str]: ...   # None: all
     def stop(self) -> Optional[str]: ...
     def set_return_date(self, day: date) -> Optional[str]: ...

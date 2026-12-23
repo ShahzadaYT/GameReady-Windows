@@ -42,8 +42,10 @@ class DemoBackend:
         for i in range(count):
             name, store, status, reason, explanation = _SAMPLES[i % len(_SAMPLES)]
             round_no = i // len(_SAMPLES)
+            fresh = reason == "not prepared yet"
             self.games.append(Game(f"g{i}", f"{name} {round_no + 1}" if round_no else name,
-                                   store, status, reason, explanation))
+                                   store, status, reason, explanation,
+                                   auto=fresh, to_prepare=fresh))
         self.calls = []
         self.return_date = date(2027, 1, 14)
         self.presets = {}
@@ -101,9 +103,9 @@ class DemoBackend:
     def _record(self, *call) -> None:
         self.calls.append(call)
 
-    def prepare(self):
+    def prepare(self, game_id=None):
         self._record("prepare")
-        self.games = [replace(g, status=Status.LAUNCHED, reason="")
+        self.games = [replace(g, status=Status.LAUNCHED, reason="", auto=False, to_prepare=False)
                       if g.reason == "not prepared yet" or g.status is Status.EXPIRES else g
                       for g in self.games]
 
