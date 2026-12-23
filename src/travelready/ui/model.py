@@ -1,0 +1,133 @@
+"""The plain data the handheld screens show, and the calls they make.
+
+The screens hold no engine logic: whatever implements :class:`Backend` decides
+every status, value and sentence, and the screens only draw them.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date
+from enum import IntEnum
+from typing import Optional, Protocol, Tuple
+
+PRESETS: Tuple[Tuple[str, str], ...] = (
+    ("battery", "Battery"), ("balanced", "Balanced"), ("performance", "Performance"),
+)
+
+
+class Status(IntEnum):
+    """One per game, worst first."""
+
+    WONT_WORK = 0
+    NEEDS_YOU = 1
+    EXPIRES = 2
+    LAUNCHED = 3
+    PROVEN = 4
+
+
+STATUS_TEXT = {
+    Status.WONT_WORK: "Won't work offline",
+    Status.NEEDS_YOU: "Needs you",
+    Status.EXPIRES: "Expires before you're back",
+    Status.LAUNCHED: "Launched online",
+    Status.PROVEN: "Proven offline",
+}
+
+
+@dataclass(frozen=True)
+class Game:
+    id: str
+    name: str
+    store: str
+    status: Status
+    reason: str = ""        # shown after "Needs you: "
+    explanation: str = ""   # one plain sentence for the game page
+
+    @property
+    def badge(self) -> str:
+        text = STATUS_TEXT[self.status]
+        if self.status is Status.NEEDS_YOU and self.reason:
+            return f"{text}: {self.reason}"
+        return text
+
+
+@dataclass(frozen=True)
+class Trip:
+    return_date: date
+    games: Tuple[Game, ...]
+    next_step: str                      # "prepare" | "rehearse" | "ready"
+    count: int = 0                      # games "prepare" would launch
+    ready_until: Optional[date] = None  # for "ready"
+
+
+@dataclass(frozen=True)
+class Setting:
+    name: str
+    current: str
+    new: str
+
+
+@dataclass(frozen=True)
+class GameSettings:
+    preset: str                         # a key of PRESETS
+    rows: Tuple[Setting, ...] = ()
+    source: str = ""                    # "Estimate, not tested on this game"
+    blocked_reason: str = ""            # non-empty: the app may not edit this game
+    advice: str = ""                    # what to change in the game's menu
+    can_apply: bool = True
+    can_undo: bool = False
+
+
+@dataclass(frozen=True)
+class GamePage:
+    game: Game
+    settings: GameSettings
+
+
+@dataclass(frozen=True)
+class Source:
+    id: str
+    name: str
+    enabled: bool
+
+
+@dataclass(frozen=True)
+class Backup:
+    id: str
+    game: str
+    when: str
+
+
+@dataclass(frozen=True)
+class AppSettings:
+    device: str
+    launchers: Tuple[Tuple[str, str], ...]   # (name, state)
+    sources: Tuple[Source, ...]
+    backups: Tuple[Backup, ...]
+    default_preset: str
+
+
+class Backend(Protocol):
+    """What part B implements. Called on the Tk thread only.
+
+    Long work must go to a thread and report back with ``after``, using
+    ``show_progress`` / ``hide_progress`` / ``refresh`` on the app. An action
+    may return a sentence, which is shown to the user in a dialog.
+    """
+
+    def trip(self) -> Trip: ...
+    def library(self) -> Tuple[Game, ...]: ...
+    def game_page(self, game_id: str) -> GamePage: ...
+    def app_settings(self) -> AppSettings: ...
+
+    def prepare(self) -> Optional[str]: ...
+    def rehearse(self, game_id: Optional[str]) -> Optional[str]: ...   # None: all
+    def stop(self) -> Optional[str]: ...
+    def set_return_date(self, day: date) -> Optional[str]: ...
+    def select_preset(self, game_id: str, preset: str) -> Optional[str]: ...
+    def apply(self, game_id: str) -> Optional[str]: ...
+    def undo(self, game_id: str) -> Optional[str]: ...
+    def set_source(self, source_id: str, enabled: bool) -> Optional[str]: ...
+    def restore_backup(self, backup_id: str) -> Optional[str]: ...
+    def set_default_preset(self, preset: str) -> Optional[str]: ...
+    def optimise(self) -> Optional[str]: ...

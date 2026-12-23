@@ -1,0 +1,172 @@
+"""Example data for the handheld screens: ``python -m travelready.ui.demo``.
+
+Nothing here touches the PC. Part B replaces :class:`DemoBackend`.
+"""
+from __future__ import annotations
+
+import sys
+import tkinter as tk
+from dataclasses import replace
+from datetime import date
+
+from .gamepad import GamepadPoller
+from .handheld import HandheldApp
+from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
+                    Trip)
+from .theme import THEME
+from .widgets import px
+
+_SAMPLES = (
+    ("Neon Harbour", "Steam", Status.WONT_WORK, "",
+     "This game needs the internet every time it starts."),
+    ("Dune Courier", "EA", Status.NEEDS_YOU, "sign in to EA",
+     "EA showed its sign-in window, so the game was not started."),
+    ("Lantern Deep", "Xbox", Status.EXPIRES, "",
+     "Its offline licence ends on 9 Jan. Launch it online again closer to the trip."),
+    ("Paper Kingdoms", "Ubisoft", Status.LAUNCHED, "",
+     "It started while online. Rehearse offline to prove it works without internet."),
+    ("Orbit Gardeners", "Epic", Status.PROVEN, "",
+     "It started with no internet on 20 Dec."),
+    ("Glass Summit", "GOG", Status.PROVEN, "", "It started with no internet on 20 Dec."),
+    ("The Extraordinarily Long Voyage of the Brass Albatross: Definitive Edition",
+     "Battle.net", Status.NEEDS_YOU, "not prepared yet", "It has not been started yet."),
+    ("Signal Fox", "Steam", Status.NEEDS_YOU, "not prepared yet", "It has not been started yet."),
+)
+
+
+class DemoBackend:
+    """Remembers what was asked in ``calls``, so tests and screenshots can use it."""
+
+    def __init__(self, count: int = len(_SAMPLES)) -> None:
+        self.games = []
+        for i in range(count):
+            name, store, status, reason, explanation = _SAMPLES[i % len(_SAMPLES)]
+            round_no = i // len(_SAMPLES)
+            self.games.append(Game(f"g{i}", f"{name} {round_no + 1}" if round_no else name,
+                                   store, status, reason, explanation))
+        self.calls = []
+        self.return_date = date(2027, 1, 14)
+        self.presets = {}
+        self.default_preset = "balanced"
+        self.applied = set()
+        self.sources = {"deckverified": True, "steamdeckhq": False}
+
+    def trip(self) -> Trip:
+        waiting = sum(1 for g in self.games if g.reason == "not prepared yet"
+                      or g.status is Status.EXPIRES)
+        if waiting:
+            step = "prepare"
+        elif any(g.status is Status.LAUNCHED for g in self.games):
+            step = "rehearse"
+        else:
+            step = "ready"
+        return Trip(self.return_date, tuple(self.games), step, waiting, date(2027, 1, 19))
+
+    def library(self):
+        return tuple(self.games)
+
+    def game_page(self, game_id: str) -> GamePage:
+        game = next(g for g in self.games if g.id == game_id)
+        preset = self.presets.get(game_id, self.default_preset)
+        if game.store == "EA":
+            settings = GameSettings(
+                preset, blocked_reason="This game uses anti-cheat, so the app never edits its files.",
+                advice="In the game's graphics menu: set the frame rate limit to 40, upscaling to "
+                       "Quality, shadows to Medium, and turn motion blur off.",
+                can_apply=False)
+        else:
+            cap = {"battery": "30", "balanced": "40", "performance": "60"}[preset]
+            applied = game_id in self.applied
+            rows = tuple(
+                Setting(name, new if applied else current, new) for name, current, new in (
+                    ("Frame rate limit", "Off", cap), ("Upscaling", "Native", "Quality"),
+                    ("Shadows", "Ultra", "Medium"), ("Volumetric fog", "High", "Low"),
+                    ("Textures", "High", "High"), ("Motion blur", "On", "Off"),
+                    ("VSync", "On", "Off")))
+            settings = GameSettings(preset, rows, "Estimate, not tested on this game",
+                                    can_apply=not applied, can_undo=applied)
+        return GamePage(game, settings)
+
+    def app_settings(self) -> AppSettings:
+        return AppSettings(
+            "ROG Xbox Ally X",
+            (("Steam", "Found"), ("Epic", "Found"), ("Xbox", "Found"), ("EA", "Sign-in needed"),
+             ("Ubisoft", "Found"), ("Battle.net", "Found"), ("GOG", "Not installed")),
+            tuple(Source(k, {"deckverified": "Deck Verified", "steamdeckhq": "Steam Deck HQ"}[k], v)
+                  for k, v in self.sources.items()),
+            tuple(Backup(f"b{i}", g.name, f"{22 - i} Dec, 21:0{i}")
+                  for i, g in enumerate(self.games[:6])),
+            self.default_preset)
+
+    def _record(self, *call) -> None:
+        self.calls.append(call)
+
+    def prepare(self):
+        self._record("prepare")
+        self.games = [replace(g, status=Status.LAUNCHED, reason="")
+                      if g.reason == "not prepared yet" or g.status is Status.EXPIRES else g
+                      for g in self.games]
+
+    def rehearse(self, game_id):
+        self._record("rehearse", game_id)
+        return "Turn on airplane mode, then run the rehearsal again."
+
+    def stop(self):
+        self._record("stop")
+
+    def set_return_date(self, day):
+        self._record("set_return_date", day)
+        self.return_date = day
+
+    def select_preset(self, game_id, preset):
+        self._record("select_preset", game_id, preset)
+        self.presets[game_id] = preset
+
+    def apply(self, game_id):
+        self._record("apply", game_id)
+        self.applied.add(game_id)
+
+    def undo(self, game_id):
+        self._record("undo", game_id)
+        self.applied.discard(game_id)
+
+    def set_source(self, source_id, enabled):
+        self._record("set_source", source_id, enabled)
+        self.sources[source_id] = enabled
+
+    def restore_backup(self, backup_id):
+        self._record("restore_backup", backup_id)
+
+    def set_default_preset(self, preset):
+        self._record("set_default_preset", preset)
+        self.default_preset = preset
+
+    def optimise(self):
+        self._record("optimise")
+        return "Example data: nothing was changed."
+
+
+def open_window(root: tk.Tk, backend, *, gamepad=None, size=(1280, 720)) -> HandheldApp:
+    """``size`` is in pixels at 100% scaling."""
+    root.title("TravelReady")
+    root.configure(bg=THEME.bg_root)
+    root.geometry(f"{px(root, size[0])}x{px(root, size[1])}+0+0")
+    app = HandheldApp(root, backend, gamepad=gamepad)
+    app.pack(fill="both", expand=True)
+    return app
+
+
+def main() -> int:
+    from ..gui_app import enable_dpi_awareness
+
+    enable_dpi_awareness()
+    root = tk.Tk()
+    games = int(sys.argv[1]) if len(sys.argv) > 1 else len(_SAMPLES)
+    open_window(root, DemoBackend(games), gamepad=GamepadPoller())
+    root.state("zoomed")        # the handheld's screen is exactly 1280x720 at 100%
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

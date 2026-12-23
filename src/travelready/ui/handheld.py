@@ -1,0 +1,510 @@
+"""The three handheld screens (Trip, Games, Settings) and the game page.
+
+Everything is reachable with D-pad, A and B: every control is a ``Button`` or a
+``RowList``, and navigation moves between whatever is on screen. Data and
+actions come from a :class:`~travelready.ui.model.Backend`.
+"""
+from __future__ import annotations
+
+import tkinter as tk
+from datetime import timedelta
+from typing import Callable, List, Optional, Sequence, Tuple
+
+from .gamepad import GamepadPoller
+from .model import PRESETS, Backend, Game, Status
+from .theme import THEME, make_card
+from .widgets import BODY, BOLD, RING, TITLE, Button, RowList, label, px, wrapped
+
+SECTIONS = (("trip", "Trip"), ("games", "Games"), ("settings", "Settings"))
+
+_PILL = {
+    Status.WONT_WORK: (THEME.danger, THEME.danger_bg),
+    Status.NEEDS_YOU: (THEME.warning, THEME.warning_bg),
+    Status.EXPIRES: (THEME.warning, THEME.warning_bg),
+    Status.LAUNCHED: (THEME.accent, THEME.info_bg),
+    Status.PROVEN: (THEME.success, THEME.success_bg),
+}
+
+_HINTS = {
+    "trip": "D-pad  Move      A  Open      X  Prepare      LB / RB  Change screen",
+    "games": "D-pad  Move      A  Open      LB / RB  Change screen",
+    "settings": "D-pad  Move      A  Select      LB / RB  Change screen",
+    "game": "D-pad  Move      A  Select      B  Back",
+    "dialog": "D-pad  Move      A  Select      B  Cancel",
+    "progress": "A  Stop",
+}
+
+_KEYS = {
+    "Up": "DPAD_UP", "Down": "DPAD_DOWN", "Left": "DPAD_LEFT", "Right": "DPAD_RIGHT",
+    "Return": "A", "KP_Enter": "A", "Escape": "B", "x": "X", "X": "X",
+    "Prior": "LB", "Next": "RB",
+}
+
+
+def _day(value) -> str:
+    return f"{value.day} {value:%b}"
+
+
+def game_rows(games: Sequence[Game]):
+    return [
+        ((g.name, THEME.text_primary, None), (g.store, THEME.text_secondary, None),
+         (g.badge, *_PILL[g.status]))
+        for g in games
+    ]
+
+
+class HandheldApp(tk.Frame):
+    """The whole window. ``press`` takes the names ``GamepadPoller`` returns."""
+
+    def __init__(self, parent: tk.Misc, backend: Backend, *,
+                 gamepad: Optional[GamepadPoller] = None) -> None:
+        super().__init__(parent, bg=THEME.bg_root)
+        self.backend = backend
+        self.screen = "trip"
+        self.game_id: Optional[str] = None
+        self._came_from = "trip"
+        self._indexes: dict = {}      # list key -> selected row, kept across rebuilds
+        self.focused = None           # the Button or RowList with the ring
+        self._items: List = []
+        self._overlay: Optional[tk.Frame] = None
+        self._overlay_items: List = []
+        self._overlay_kind = ""
+        self._before_overlay: Optional[str] = None
+        self._on_cancel: Optional[Callable[[], None]] = None
+
+        self.top = tk.Frame(self, bg=THEME.bg_sidebar, padx=px(self, 12), pady=px(self, 6))
+        self.top.pack(side="top", fill="x")
+        self.hints = label(self, "", fg=THEME.text_secondary, bg=THEME.bg_sidebar,
+                           padx=px(self, 16), pady=px(self, 4))
+        self.hints.pack(side="bottom", fill="x")
+        self.body = tk.Frame(self, bg=THEME.bg_root, padx=px(self, 16), pady=px(self, 10))
+        self.body.pack(side="top", fill="both", expand=True)
+
+        top = self.winfo_toplevel()
+        for keysym, button in _KEYS.items():
+            top.bind(f"<KeyPress-{keysym}>", lambda _e, b=button: self.press(b) or "break", add="+")
+        top.bind("<FocusIn>", self._on_focus_in, add="+")
+
+        self.gamepad = gamepad
+        self.refresh()
+        if gamepad is not None:
+            self.after(80, self._poll)
+
+    def _poll(self) -> None:
+        pressed = self.gamepad.poll_pressed()
+        # XInput is system-wide: a game being played or checked must not drive the app.
+        if self.focus_displayof() is not None:
+            for button in sorted(pressed):
+                self.press(button)
+        self.after(80, self._poll)
+
+    # -- navigation ----------------------------------------------------------
+    def press(self, button: str) -> None:
+        if button == "A":
+            if self.focused is not None:
+                self.focused.activate()
+        elif button.startswith("DPAD_"):
+            self._move(button[5:].lower())
+        elif button == "B":
+            if self._overlay_kind == "dialog":
+                self._close_overlay(self._on_cancel)
+            elif self._overlay is None and self.screen == "game":
+                self.show(self._came_from)
+        elif self._overlay is None:
+            if button == "X" and self.screen == "trip":
+                self._run(self.backend.prepare)
+            elif button in ("LB", "RB"):
+                order = [key for key, _ in SECTIONS]
+                here = self._came_from if self.screen == "game" else self.screen
+                step = 1 if button == "RB" else -1
+                self.show(order[(order.index(here) + step) % len(order)])
+
+    def _scope(self) -> List:
+        return self._overlay_items if self._overlay is not None else self._items
+
+    def _move(self, direction: str) -> None:
+        here = self.focused
+        if here is None:
+            return
+        if direction in ("up", "down") and here.move(-1 if direction == "up" else 1):
+            return
+        self.update_idletasks()
+        ax, ay, aw, ah = (here.winfo_rootx(), here.winfo_rooty(),
+                          here.winfo_width(), here.winfo_height())
+        best = None
+        for item in self._scope():
+            if item is here:
+                continue
+            bx, by, bw, bh = (item.winfo_rootx(), item.winfo_rooty(),
+                              item.winfo_width(), item.winfo_height())
+            gap = {"up": ay - (by + bh), "down": by - (ay + ah),
+                   "left": ax - (bx + bw), "right": bx - (ax + aw)}[direction]
+            if gap < -2 * RING:
+                continue
+            if direction in ("up", "down"):
+                aside = max(0, bx - (ax + aw), ax - (bx + bw))
+                centre = abs((bx + bw / 2) - (ax + aw / 2))
+            else:
+                aside = max(0, by - (ay + ah), ay - (by + bh))
+                centre = abs((by + bh / 2) - (ay + ah / 2))
+            score = (aside > 0, gap + 2 * aside, centre)
+            if best is None or score < best[0]:
+                best = (score, item)
+        if best:
+            self.set_focus(best[1])
+
+    def set_focus(self, item) -> None:
+        if self.focused is not None and self.focused.winfo_exists():
+            self.focused.set_ring(False)
+        self.focused = item
+        if item is not None:
+            item.set_ring(True)
+            item.focus_target().focus_set()
+
+    def _on_focus_in(self, event) -> None:
+        """Keep the ring with Tk's focus, and keep both inside an open dialog."""
+        for item in self._scope():
+            if item.focus_target() is event.widget:
+                if item is not self.focused:
+                    self.set_focus(item)
+                return
+        if self._overlay is not None and any(i.focus_target() is event.widget for i in self._items):
+            self.set_focus(self.focused)
+
+    def show(self, screen: str, game_id: Optional[str] = None) -> None:
+        if screen == "game":
+            if self.screen != "game":
+                self._came_from = self.screen
+            self.game_id = game_id
+        self.screen = screen
+        self.focused = None
+        self.refresh()
+
+    def refresh(self) -> None:
+        """Rebuild the current screen from the backend, keeping focus and selection."""
+        focused = self.focused if self.focused is not None and self.focused.winfo_exists() else None
+        # Under a dialog the ring stays in the dialog; remember the screen's own place.
+        keep = self._before_overlay if self._overlay is not None else focused and focused.key
+        for item in self._items:
+            if isinstance(item, RowList) and item.winfo_exists():
+                self._indexes[item.key] = item.index
+        for frame in (self.top, self.body):
+            for child in frame.winfo_children():
+                child.destroy()
+        self._items = []
+        if self._overlay is None:
+            self.focused = None
+        self.top_date: Optional[Button] = None
+        self._build_top()
+        default = getattr(self, f"_build_{self.screen}")()
+        wanted = next((i for i in self._items if i.key == keep), default)
+        if self._overlay is None:
+            self.hints.configure(text=_HINTS[self.screen])
+            self.set_focus(wanted)
+        else:
+            self._overlay.lift()
+            self.hints.lift()
+        self.update_idletasks()
+
+    def item(self, key: str):
+        """The control with this key on the current screen or dialog."""
+        return next(i for i in self._scope() if i.key == key)
+
+    def _run(self, action: Callable[..., Optional[str]], *args) -> None:
+        try:
+            message = action(*args)
+        except Exception as exc:        # a refusal or failure must reach the user, not the console
+            message = f"That did not work: {exc}"
+        self.refresh()
+        if message:
+            self.dialog("TravelReady", message)
+
+    def _button(self, parent, text, command, key, **kw) -> Button:
+        widget = Button(parent, text, command, key=key, **kw)
+        self._items.append(widget)
+        return widget
+
+    def _list(self, parent, rows, key, **kw) -> RowList:
+        widget = RowList(parent, rows, key=key, index=self._indexes.get(key, 0), **kw)
+        self._items.append(widget)
+        return widget
+
+    # -- screens -------------------------------------------------------------
+    def _build_top(self) -> None:
+        here = self._came_from if self.screen == "game" else self.screen
+        for key, text in SECTIONS:
+            self._button(self.top, text, lambda k=key: self.show(k), f"tab:{key}",
+                         selected=key == here).pack(side="left", padx=(0, px(self, 6)))
+        back = self.backend.trip().return_date
+        self.top_date = self._button(self.top, f"Back on {_day(back)}", self._pick_date, "date")
+        self.top_date.pack(side="right")
+
+    def _build_trip(self):
+        trip = self.backend.trip()
+        if trip.next_step == "prepare":
+            text = f"Prepare {trip.count} game{'' if trip.count == 1 else 's'}"
+            command = lambda: self._run(self.backend.prepare)
+        elif trip.next_step == "rehearse":
+            text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, None)
+        else:
+            text = f"Ready until {_day(trip.ready_until)}" if trip.ready_until else "Ready"
+            command = lambda: None
+        main = self._button(self.body, text, command, "main", primary=True, height=64)
+        main.pack(fill="x", pady=(0, px(self, 10)))
+        games = sorted(trip.games, key=lambda g: (g.status, g.name.casefold()))
+        self._game_list(games, "trip")
+        return main
+
+    def _build_games(self):
+        games = sorted(self.backend.library(), key=lambda g: g.name.casefold())
+        label(self.body, f"{len(games)} games", fg=THEME.text_secondary).pack(
+            fill="x", pady=(0, px(self, 6)))
+        return self._game_list(games, "games")
+
+    def _game_list(self, games: Sequence[Game], key: str) -> RowList:
+        widget = self._list(
+            self.body, game_rows(games), key, columns=(0.0, 0.44, 0.58),
+            on_open=lambda i: self.show("game", games[i].id),
+            empty="No games found yet.",
+        )
+        widget.pack(fill="both", expand=True)
+        return widget
+
+    def _card(self, parent, title: str) -> tk.Frame:
+        card = make_card(parent, pad=px(self, 12))
+        card.configure(highlightcolor=THEME.border)     # only controls show focus
+        label(card, title, font=BOLD).pack(fill="x", pady=(0, px(self, 6)))
+        return card
+
+    def _presets(self, parent, selected: str, command: Callable[[str], None]) -> None:
+        row = tk.Frame(parent, bg=parent.cget("bg"))
+        row.pack(fill="x")
+        for column, (key, text) in enumerate(PRESETS):
+            # The tick keeps the choice visible without colour.
+            self._button(row, f"✓ {text}" if key == selected else text,
+                         lambda k=key: command(k), f"preset:{key}",
+                         selected=key == selected).grid(row=0, column=column, sticky="ew",
+                                                        padx=px(self, 2))
+            row.columnconfigure(column, weight=1, uniform="preset")
+
+    def _build_game(self):
+        page = self.backend.game_page(self.game_id)
+        game, settings = page.game, page.settings
+        head = tk.Frame(self.body, bg=THEME.bg_root)
+        head.pack(fill="x", pady=(0, px(self, 8)))
+        label(head, game.name, font=TITLE).pack(side="left")
+        label(head, game.store, fg=THEME.text_secondary).pack(side="left", padx=px(self, 12))
+
+        cards = tk.Frame(self.body, bg=THEME.bg_root)
+        cards.pack(fill="both", expand=True)
+        cards.rowconfigure(0, weight=1)
+        cards.columnconfigure(0, weight=2, uniform="card")
+        cards.columnconfigure(1, weight=3, uniform="card")
+
+        offline = self._card(cards, "Offline")
+        offline.grid(row=0, column=0, sticky="nsew", padx=(0, px(self, 6)))
+        fg, bg = _PILL[game.status]
+        wrapped(offline, game.badge, fg=fg, bg=bg, font=BOLD, padx=px(self, 8),
+                pady=px(self, 4)).pack(fill="x")
+        wrapped(offline, game.explanation).pack(fill="x", pady=px(self, 10))
+        rehearse = self._button(offline, "Rehearse offline",
+                                lambda: self._run(self.backend.rehearse, game.id), "rehearse")
+        rehearse.pack(fill="x", side="bottom")
+
+        card = self._card(cards, "Settings")
+        card.grid(row=0, column=1, sticky="nsew", padx=(px(self, 6), 0))
+        self._presets(card, settings.preset,
+                      lambda k: self._run(self.backend.select_preset, game.id, k))
+        actions = tk.Frame(card, bg=THEME.bg_surface)
+        actions.pack(side="bottom", fill="x")
+        blocked = bool(settings.blocked_reason)
+        if not blocked and settings.can_apply:
+            self._button(actions, "Apply", lambda: self._run(self.backend.apply, game.id), "apply",
+                         primary=True).pack(side="left", fill="x", expand=True)
+        if settings.can_undo:
+            self._button(actions, "Undo", lambda: self._run(self.backend.undo, game.id),
+                         "undo").pack(side="left", fill="x", expand=not settings.can_apply or blocked,
+                                      padx=(px(self, 6), 0))
+        if blocked:
+            wrapped(card, settings.blocked_reason, fg=THEME.warning, font=BOLD).pack(
+                fill="x", pady=(px(self, 10), px(self, 4)))
+            wrapped(card, settings.advice).pack(fill="x")
+            return rehearse
+        if settings.source:
+            wrapped(card, settings.source, fg=THEME.text_secondary).pack(
+                side="bottom", fill="x", pady=px(self, 4))
+        header = RowList(card, [(("Setting", THEME.text_secondary, None),
+                                 ("Current", THEME.text_secondary, None),
+                                 ("", THEME.text_secondary, None),
+                                 ("New", THEME.text_secondary, None))],
+                         columns=(0.0, 0.42, 0.66, 0.72), key="table-head", height=28)
+        header.configure(takefocus=0, height=header.row_h + 2 * RING)
+        header.pack(fill="x", pady=(px(self, 8), 0))
+        rows = [((r.name, THEME.text_primary, None), (r.current, THEME.text_secondary, None),
+                 ("→", THEME.text_secondary, None), (r.new, THEME.text_primary, None))
+                for r in settings.rows]
+        table = RowList(card, rows, columns=(0.0, 0.42, 0.66, 0.72), key="table", height=28,
+                        index=self._indexes.get("table", 0), empty="No settings to change.")
+        table.pack(fill="both", expand=True)
+        self.update_idletasks()
+        if table.overflows:
+            self._items.append(table)     # reachable only when there is something to scroll
+        else:
+            table.configure(takefocus=0)
+        return rehearse
+
+    def _build_settings(self):
+        data = self.backend.app_settings()
+        columns = tk.Frame(self.body, bg=THEME.bg_root)
+        columns.pack(fill="both", expand=True)
+        columns.rowconfigure(0, weight=1)
+        columns.columnconfigure((0, 1), weight=1, uniform="half")
+        left = tk.Frame(columns, bg=THEME.bg_root)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, px(self, 6)))
+        right = tk.Frame(columns, bg=THEME.bg_root)
+        right.grid(row=0, column=1, sticky="nsew", padx=(px(self, 6), 0))
+
+        device = self._card(left, "Device")
+        device.pack(fill="x", pady=(0, px(self, 8)))
+        wrapped(device, data.device).pack(fill="x")
+
+        launchers = self._card(left, "Launchers")
+        launchers.pack(fill="x", pady=(0, px(self, 8)))
+        for name, state in data.launchers:
+            line = tk.Frame(launchers, bg=THEME.bg_surface)
+            line.pack(fill="x")
+            label(line, name, width=12).pack(side="left")
+            label(line, state, fg=THEME.text_secondary).pack(side="left")
+
+        sources = self._card(left, "Settings sources")
+        sources.pack(fill="x")
+        for source in data.sources:
+            self._button(
+                sources, f"{source.name}: {'On' if source.enabled else 'Off'}",
+                lambda s=source: self._run(self.backend.set_source, s.id, not s.enabled),
+                f"source:{source.id}",
+            ).pack(fill="x", pady=1)
+
+        preset = self._card(right, "Default preset for the whole library")
+        preset.pack(fill="x", pady=(0, px(self, 8)))
+        self._presets(preset, data.default_preset,
+                      lambda k: self._run(self.backend.set_default_preset, k))
+        optimise = self._button(preset, "Optimise", lambda: self.dialog(
+            "Optimise every game?",
+            "The chosen preset is applied to every game that can be edited safely. "
+            "Each file is backed up first. The other games are listed with the reason.",
+            (("Cancel", None), ("Optimise", lambda: self._run(self.backend.optimise))),
+        ), "optimise", primary=True)
+        optimise.pack(fill="x", pady=(px(self, 8), 0))
+
+        backups = self._card(right, "Backups (select one to restore it)")
+        backups.pack(fill="both", expand=True)
+
+        def restore(index: int) -> None:
+            item = data.backups[index]
+            self.dialog(
+                "Restore this backup?",
+                f"{item.game}: the settings file goes back to how it was on {item.when}.",
+                (("Cancel", None),
+                 ("Restore", lambda: self._run(self.backend.restore_backup, item.id))),
+            )
+
+        self._list(
+            backups,
+            [((b.game, THEME.text_primary, None), (b.when, THEME.text_secondary, None))
+             for b in data.backups],
+            "backups", columns=(0.0, 0.62), height=46, on_open=restore, empty="No backups yet.",
+        ).pack(fill="both", expand=True)
+        return self.item("preset:" + data.default_preset)
+
+    # -- dialogs and progress ------------------------------------------------
+    def _open_overlay(self, kind: str, title: str) -> tk.Frame:
+        if self._overlay is None:
+            self._before_overlay = self.focused.key if self.focused is not None else None
+            self.set_focus(None)
+        else:
+            self._overlay.destroy()
+            self.focused = None
+        self._overlay_kind, self._overlay_items = kind, []
+        self._overlay = tk.Frame(self, bg=THEME.bg_root)
+        self._overlay.place(x=0, y=0, relwidth=1, relheight=1)
+        card = make_card(self._overlay, border=THEME.border_active, pad=px(self, 20))
+        card.place(relx=0.5, rely=0.46, anchor="center", relwidth=0.66)
+        wrapped(card, title, font=TITLE).pack(fill="x", pady=(0, px(self, 10)))
+        self.hints.configure(text=_HINTS[kind])
+        self.hints.lift()
+        return card
+
+    def _overlay_buttons(self, card: tk.Frame,
+                         buttons: Sequence[Tuple[str, Callable[[], None]]]) -> None:
+        row = tk.Frame(card, bg=THEME.bg_surface)
+        row.pack(fill="x", pady=(px(self, 14), 0))
+        for column, (text, command) in enumerate(buttons):
+            widget = Button(row, text, command, key=f"dialog:{text}")
+            widget.grid(row=0, column=column, sticky="ew", padx=px(self, 3))
+            row.columnconfigure(column, weight=1, uniform="choice")
+            self._overlay_items.append(widget)
+        self.update_idletasks()
+
+    def _close_overlay(self, then: Optional[Callable[[], None]] = None) -> None:
+        if self._overlay is None:
+            return
+        self._overlay.destroy()
+        self._overlay, self._overlay_items, self._overlay_kind = None, [], ""
+        self.focused = None
+        self.hints.configure(text=_HINTS[self.screen])
+        wanted = next((i for i in self._items if i.key == self._before_overlay), None)
+        self.set_focus(wanted or (self._items[0] if self._items else None))
+        if then:
+            then()
+
+    def dialog(self, title: str, message: str,
+               choices: Sequence[Tuple[str, Optional[Callable[[], None]]]] = (("OK", None),),
+               ) -> None:
+        """Ask or tell. The first choice is the safe one; B takes it."""
+        card = self._open_overlay("dialog", title)
+        wrapped(card, message).pack(fill="x")
+        self._on_cancel = choices[0][1]
+        self._overlay_buttons(card, [
+            (text, lambda a=action: self._close_overlay(a)) for text, action in choices
+        ])
+        self.set_focus(self._overlay_items[0])
+
+    def _pick_date(self) -> None:
+        current = self.backend.trip().return_date
+        card = self._open_overlay("dialog", "When are you back?")
+        shown = label(card, "", font=TITLE, anchor="center")
+        shown.pack(fill="x")
+        chosen = [current]
+
+        def shift(days: int) -> None:
+            chosen[0] += timedelta(days=days)
+            shown.configure(text=f"{chosen[0]:%A} {_day(chosen[0])} {chosen[0].year}")
+
+        shift(0)
+        self._on_cancel = None
+        self._overlay_buttons(card, [(t, lambda n=n: shift(n)) for t, n in (
+            ("− 1 week", -7), ("− 1 day", -1), ("+ 1 day", 1), ("+ 1 week", 7))])
+        self._overlay_buttons(card, [
+            ("Cancel", self._close_overlay),
+            ("Save", lambda: self._close_overlay(
+                lambda: self._run(self.backend.set_return_date, chosen[0]))),
+        ])
+        self.set_focus(self._overlay_items[2])
+
+    def show_progress(self, message: str, done: int, total: int) -> None:
+        """Call again to update. B does nothing here, so a run is not stopped by accident."""
+        text = f"{message}\n{done} of {total} done"
+        if self._overlay_kind == "progress":
+            self._progress.configure(text=text)
+            return
+        card = self._open_overlay("progress", "Working")
+        self._progress = wrapped(card, text)
+        self._progress.pack(fill="x")
+        self._overlay_buttons(card, [("Stop", lambda: self._run(self.backend.stop))])
+        self.set_focus(self._overlay_items[0])
+
+    def hide_progress(self) -> None:
+        if self._overlay_kind == "progress":
+            self._close_overlay()
+            self.refresh()
