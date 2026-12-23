@@ -11,11 +11,14 @@ prove are the ones the test started or identified.
 from __future__ import annotations
 
 import os
+import signal
+import subprocess
+import sys
 
 import pytest
 
 from helpers import VirtualClock, executables_exist
-from travelready import launch_tester as lt
+from travelready import launch_tester as lt, processes
 from travelready.library import GameEntry
 from travelready.processes import (
     IS_WINDOWS, FakeProcessTable, ProcInfo, WindowsProcessTable,
@@ -180,3 +183,53 @@ def test_the_fast_snapshot_and_cim_agree_on_start_times():
     cim = {p.pid: p.started for p in table._snapshot_cim()[0]}
     assert fast[os.getpid()], "the fast snapshot records no start time"
     assert fast[os.getpid()] == cim[os.getpid()]
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_taskkill_is_never_told_to_close_the_whole_tree(monkeypatch, force):
+    """``/T`` makes Windows kill every child, protected ones included."""
+    monkeypatch.setattr(processes, "IS_WINDOWS", True)
+    commands = []
+    table = WindowsProcessTable()
+    monkeypatch.setattr(table, "_run", lambda cmd, timeout=0: commands.append(cmd) or "")
+    monkeypatch.setattr(table, "alive", lambda pid: False)
+
+    table._kill(1234, force)
+
+    assert commands and "/T" not in [part.upper() for part in commands[0]]
+
+
+@pytest.mark.skipif(not IS_WINDOWS, reason="closes real Windows processes")
+def test_a_protected_child_survives_its_parent_being_closed(monkeypatch):
+    # ping.exe stands in for an anti-cheat child of the game.
+    monkeypatch.setattr(processes, "PROTECTED_PROCESSES",
+                        processes.PROTECTED_PROCESSES | {"ping.exe"})
+    script = ("import subprocess, time\n"
+              "child = subprocess.Popen(['ping', '-n', '60', '127.0.0.1'],"
+              " stdout=subprocess.DEVNULL)\n"
+              "print(child.pid, flush=True)\n"
+              "time.sleep(60)\n")
+    parent = subprocess.Popen([sys.executable, "-c", script],
+                              stdout=subprocess.PIPE, text=True)
+    table = WindowsProcessTable()
+    child = None
+    try:
+        pid = int(parent.stdout.readline())
+        table.invalidate()
+        child = table.info(pid)
+        assert child is not None and child.name.lower() == "ping.exe"
+
+        ok, log = table.terminate_tree(parent.pid, graceful_wait=1, force_wait=5)
+
+        table.invalidate()
+        assert ok, log
+        assert any("REFUSED" in line for line in log)
+        parent.wait(timeout=10)
+        assert table.same_process(child), log
+    finally:
+        parent.kill()
+        parent.wait(timeout=10)
+        table.invalidate()
+        if child is not None and table.same_process(child):
+            os.kill(child.pid, signal.SIGTERM)     # only the ping started here
+

@@ -521,7 +521,9 @@ class WindowsProcessTable(ProcessTable):
     def _kill(self, pid: int, force: bool) -> bool:
         if not IS_WINDOWS:
             return False
-        cmd = ["taskkill", "/T", "/PID", str(pid)]
+        # One process only, never /T: Windows would also close protected children.
+        # terminate_tree walks the children and checks each one.
+        cmd = ["taskkill", "/PID", str(pid)]
         if force:
             cmd.insert(1, "/F")
         self._run(cmd, timeout=15)
