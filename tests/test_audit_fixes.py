@@ -110,6 +110,7 @@ def test_a_cut_off_row_can_be_read_in_full(ui):  # noqa: F811
     assert long in words(app)
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows mutex")
 def test_a_second_copy_does_not_start(world, monkeypatch):  # noqa: F811
     assert gui_app.already_running() is False
     assert gui_app.already_running() is True
