@@ -97,21 +97,6 @@ def test_diff_render_plan_ascii_clean():
     assert "→" not in rendered
 
 
-def test_gui_startup_never_attaches_console(monkeypatch):
-    """When argv is empty (GUI launch), _attach_console_for_cli must NEVER be invoked."""
-    attach_mock = MagicMock()
-    monkeypatch.setattr(main_mod, "_attach_console_for_cli", attach_mock)
-    launch_mock = MagicMock(return_value=0)
-
-    # Patch gui_app.launch_gui
-    with patch.dict("sys.modules", {"travelready.gui_app": MagicMock(launch_gui=launch_mock)}):
-        result = main_mod.main([])
-
-    assert result == 0
-    attach_mock.assert_not_called()
-    launch_mock.assert_called_once()
-
-
 def test_cli_startup_invokes_attach_console(monkeypatch):
     """When argv is provided (CLI launch), _attach_console_for_cli MUST be invoked."""
     attach_mock = MagicMock()

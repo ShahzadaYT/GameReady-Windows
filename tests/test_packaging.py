@@ -160,16 +160,15 @@ def test_every_package_module_is_reachable_from_the_entry_point():
     all_modules = {p.stem for p in python_files()
                    if p.stem not in ("__init__", "__main__")}
     orphans = sorted(all_modules - reachable)
-    # Phase 5 part A: the handheld screens are wired into the GUI in part B.
-    unwired = {"demo", "handheld", "widgets"}
-    assert unwired <= set(orphans), "now imported: take it out of `unwired`"
-    orphans = sorted(set(orphans) - unwired)
+    # Example data for the tests and screenshots; the app never shows it.
+    # artwork.py drew the old window's covers; kept until someone decides it goes.
+    orphans = sorted(set(orphans) - {"demo", "artwork"})
     assert not orphans, (
         f"modules nothing imports, so the build omits them: {orphans}")
 
 
 def test_the_gui_uses_the_shared_task_runner_and_state_model():
     """Both must be imported, or the EXE ships without them."""
-    names = imported_names(SRC / "gui_app.py")
+    names = imported_names(SRC / "ui" / "backend.py")
     assert "tasks" in names
     assert "appstate" in names

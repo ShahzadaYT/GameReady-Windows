@@ -7,6 +7,8 @@ actions come from a :class:`~travelready.ui.model.Backend`.
 from __future__ import annotations
 
 import tkinter as tk
+import os
+import string
 from datetime import date, timedelta
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -249,7 +251,12 @@ class HandheldApp(tk.Frame):
 
     def _build_trip(self):
         trip = self.backend.trip()
-        if trip.next_step == "prepare":
+        if trip.next_step == "scan":
+            text, command = "Scan for games", lambda: self._run(self.backend.scan)
+        elif trip.next_step == "blocked":
+            text = f"{trip.count} game{'' if trip.count == 1 else 's'} need you"
+            command = None
+        elif trip.next_step == "prepare":
             text = f"Prepare {trip.count} game{'' if trip.count == 1 else 's'}"
             command = lambda: self._run(self.backend.prepare)
         elif trip.next_step == "rehearse":
@@ -265,17 +272,27 @@ class HandheldApp(tk.Frame):
         self._game_list(games, "trip")
         return main
 
+    def menu(self, title: str, where: str, game_id: Optional[str] = None) -> None:
+        actions = list(self.backend.actions(where, game_id))
+        self.choose(title, [(text,) for text, _ in actions], columns=(0.0,),
+                    on_pick=lambda i: actions[i][1](), buttons=(("Cancel", None),))
+
     def _build_games(self):
         games = sorted(self.backend.library(), key=lambda g: g.name.casefold())
-        label(self.body, f"{len(games)} games", fg=THEME.text_secondary).pack(
-            fill="x", pady=(0, px(self, 6)))
+        head = tk.Frame(self.body, bg=THEME.bg_root)
+        head.pack(fill="x", pady=(0, px(self, 6)))
+        label(head, f"{len(games)} games", fg=THEME.text_secondary).pack(side="left")
+        self._button(head, "Add or manage", lambda: self.menu("Games", "games"),
+                     "manage").pack(side="right")
+        self._button(head, "Scan for games", lambda: self._run(self.backend.scan),
+                     "scan").pack(side="right", padx=px(self, 6))
         return self._game_list(games, "games")
 
     def _game_list(self, games: Sequence[Game], key: str) -> RowList:
         widget = self._list(
             self.body, game_rows(games), key, columns=(0.0, 0.44, 0.58),
             on_open=lambda i: self.show("game", games[i].id),
-            empty="No games found yet.",
+            empty="No games yet. Press Scan for games.",
         )
         widget.pack(fill="both", expand=True)
         return widget
@@ -299,11 +316,16 @@ class HandheldApp(tk.Frame):
 
     def _build_game(self):
         page = self.backend.game_page(self.game_id)
+        if page is None:                # removed or hidden since it was opened
+            self.screen = "games"
+            return self._build_games()
         game, settings = page.game, page.settings
         head = tk.Frame(self.body, bg=THEME.bg_root)
         head.pack(fill="x", pady=(0, px(self, 8)))
         label(head, game.name, font=TITLE).pack(side="left")
         label(head, game.store, fg=THEME.text_secondary).pack(side="left", padx=px(self, 12))
+        self._button(head, "More", lambda: self.menu(game.name, "game", game.id),
+                     "more").pack(side="right")
 
         cards = tk.Frame(self.body, bg=THEME.bg_root)
         cards.pack(fill="both", expand=True)
@@ -392,11 +414,11 @@ class HandheldApp(tk.Frame):
 
         launchers = self._card(left, "Launchers")
         launchers.pack(fill="x", pady=(0, px(self, 8)))
-        for name, state in data.launchers:
-            line = tk.Frame(launchers, bg=THEME.bg_surface)
-            line.pack(fill="x")
-            label(line, name, width=12).pack(side="left")
-            label(line, state, fg=THEME.text_secondary).pack(side="left")
+        grid = tk.Frame(launchers, bg=THEME.bg_surface)
+        grid.pack(fill="x")
+        grid.columnconfigure((0, 1), weight=1, uniform="store")
+        for index, (name, state) in enumerate(data.launchers):
+            label(grid, f"{name}: {state}").grid(row=index // 2, column=index % 2, sticky="w")
 
         sources = self._card(left, "Settings sources")
         sources.pack(fill="x")
@@ -406,6 +428,9 @@ class HandheldApp(tk.Frame):
                 lambda s=source: self._run(self.backend.set_source, s.id, not s.enabled),
                 f"source:{source.id}",
             ).pack(fill="x", pady=1)
+        self._button(left, "Trip tools and diagnostics",
+                     lambda: self.menu("Trip tools", "tools"), "tools").pack(
+            fill="x", pady=(px(self, 8), 0))
 
         preset = self._card(right, "Default preset for the whole library")
         preset.pack(fill="x", pady=(0, px(self, 8)))
@@ -437,10 +462,10 @@ class HandheldApp(tk.Frame):
              for b in data.backups],
             "backups", columns=(0.0, 0.62), height=46, on_open=restore, empty="No backups yet.",
         ).pack(fill="both", expand=True)
-        return self.item("preset:" + data.default_preset)
+        return next(i for i in self._items if i.key == "preset:" + data.default_preset)
 
     # -- dialogs and progress ------------------------------------------------
-    def _open_overlay(self, kind: str, title: str) -> tk.Frame:
+    def _open_overlay(self, kind: str, title: str, height: float = 0) -> tk.Frame:
         if self._overlay is None:
             self._before_overlay = self.focused.key if self.focused is not None else None
             self.set_focus(None)
@@ -451,16 +476,20 @@ class HandheldApp(tk.Frame):
         self._overlay = tk.Frame(self, bg=THEME.bg_root)
         self._overlay.place(x=0, y=0, relwidth=1, relheight=1)
         card = make_card(self._overlay, border=THEME.border_active, pad=px(self, 20))
-        card.place(relx=0.5, rely=0.46, anchor="center", relwidth=0.66)
+        if height:          # leaves the hint bar in view
+            card.place(relx=0.5, rely=0.0, anchor="n", relwidth=0.92, relheight=height)
+        else:
+            card.place(relx=0.5, rely=0.46, anchor="center", relwidth=0.66)
         wrapped(card, title, font=TITLE).pack(fill="x", pady=(0, px(self, 10)))
         self.hints.configure(text=_HINTS[kind])
         self.hints.lift()
         return card
 
     def _overlay_buttons(self, card: tk.Frame,
-                         buttons: Sequence[Tuple[str, Callable[[], None]]]) -> None:
+                         buttons: Sequence[Tuple[str, Callable[[], None]]],
+                         side: str = "top") -> None:
         row = tk.Frame(card, bg=THEME.bg_surface)
-        row.pack(fill="x", pady=(px(self, 14), 0))
+        row.pack(side=side, fill="x", pady=(px(self, 14), 0))
         for column, (text, command) in enumerate(buttons):
             widget = Button(row, text, command, key=f"dialog:{text}")
             widget.grid(row=0, column=column, sticky="ew", padx=px(self, 3))
@@ -493,31 +522,98 @@ class HandheldApp(tk.Frame):
         self.set_focus(self._overlay_items[0])
 
     def _pick_date(self) -> None:
+        self.pick_date("When are you back?", self.backend.trip().return_date,
+                       lambda day: self._run(self.backend.set_return_date, day))
+
+    def pick_date(self, title: str, current: Optional[date], then: Callable[[date], None], *,
+                  minimum: Optional[date] = date.min, maximum: Optional[date] = None,
+                  extra: Optional[Tuple[str, Callable[[], None]]] = None) -> None:
+        """Choose a day with the D-pad. ``minimum`` defaults to today; None: no limit."""
         today = date.today()
-        current = max(self.backend.trip().return_date or today, today)
-        card = self._open_overlay("dialog", "When are you back?")
+        low = today if minimum == date.min else minimum or date.min
+        high = maximum or date.max
+        card = self._open_overlay("dialog", title)
         shown = label(card, "", font=TITLE, anchor="center")
         shown.pack(fill="x")
-        chosen = [current]
+        chosen = [min(max(current or today, low), high)]
 
         def shift(days: int) -> None:
-            chosen[0] = max(today, chosen[0] + timedelta(days=days))
+            chosen[0] = min(max(low, chosen[0] + timedelta(days=days)), high)
             shown.configure(text=f"{chosen[0]:%A} {_day(chosen[0])} {chosen[0].year}")
 
         shift(0)
         self._on_cancel = None
         self._overlay_buttons(card, [(t, lambda n=n: shift(n)) for t, n in (
-            ("− 1 week", -7), ("− 1 day", -1), ("+ 1 day", 1), ("+ 1 week", 7))])
-        self._overlay_buttons(card, [
-            ("Cancel", self._close_overlay),
-            ("Save", lambda: self._close_overlay(
-                lambda: self._run(self.backend.set_return_date, chosen[0]))),
-        ])
+            ("\u2212 1 week", -7), ("\u2212 1 day", -1), ("+ 1 day", 1), ("+ 1 week", 7))])
+        last = [("Cancel", self._close_overlay)]
+        if extra:
+            last.append((extra[0], lambda: self._close_overlay(extra[1])))
+        last.append(("Save", lambda: self._close_overlay(lambda: then(chosen[0]))))
+        self._overlay_buttons(card, last)
         self.set_focus(self._overlay_items[2])
+
+    def choose(self, title: str, rows: Sequence[Sequence[str]], *, columns: Sequence[float],
+               message: str = "", on_pick: Optional[Callable[[int], None]] = None,
+               buttons: Sequence[Tuple[str, Optional[Callable[[], None]]]] = (("OK", None),),
+               ) -> None:
+        """A scrolling list over the screen: menus, plans, reports. B takes the first button."""
+        card = self._open_overlay("dialog", title, height=0.94)
+        if message:
+            wrapped(card, message).pack(side="top", fill="x")
+        self._on_cancel = buttons[0][1]
+        self._overlay_buttons(card, [
+            (text, lambda a=action: self._close_overlay(a)) for text, action in buttons
+        ], side="bottom")
+
+        def pick(index: int) -> None:
+            self._close_overlay(lambda: self._run(on_pick, index))
+
+        table = RowList(
+            card, [tuple((cell, THEME.text_primary if i == 0 else THEME.text_secondary, None)
+                         for i, cell in enumerate(row)) for row in rows],
+            columns=columns, key="dialog:list", height=46, on_open=pick if on_pick else None)
+        table.pack(fill="both", expand=True, pady=(px(self, 8), 0))
+        self._overlay_items.insert(0, table)
+        self.update_idletasks()
+        self.set_focus(table if on_pick or table.overflows else self._overlay_items[1])
+
+    def browse(self, title: str, then: Callable[[str], None], *,
+               suffixes: Sequence[str] = (), start: str = "") -> None:
+        """Pick a folder, or with ``suffixes`` a file, without a mouse or keyboard."""
+        folder = start
+        if folder:
+            try:
+                entries = sorted(os.scandir(folder), key=lambda e: e.name.lower())
+            except OSError:
+                entries = []
+            parent = os.path.dirname(folder)
+            choices = [(".. up one level", "" if parent == folder else parent, True)]
+            choices += [(e.name + os.sep, e.path, True) for e in entries if e.is_dir()]
+            choices += [(e.name, e.path, False) for e in entries
+                        if e.is_file() and e.name.lower().endswith(tuple(suffixes))
+                        and suffixes]
+        else:
+            roots = [os.path.expanduser("~")] + (
+                [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+                if os.name == "nt" else ["/"])
+            choices = [(r, r, True) for r in roots]
+
+        def pick(index: int) -> None:
+            _name, path, is_folder = choices[index]
+            if is_folder:
+                self.browse(title, then, suffixes=suffixes, start=path)
+            else:
+                then(path)
+
+        buttons = [("Cancel", None)]
+        if folder and not suffixes:
+            buttons.append(("Use this folder", lambda: then(folder)))
+        self.choose(title, [(name,) for name, _path, _d in choices], columns=(0.0,),
+                    message=folder, on_pick=pick, buttons=buttons)
 
     def show_progress(self, message: str, done: int, total: int) -> None:
         """Call again to update. B does nothing here, so a run is not stopped by accident."""
-        text = f"{message}\n{done} of {total} done"
+        text = f"{message}\n{done} of {total} done" if total else message
         if self._overlay_kind == "progress":
             self._progress.configure(text=text)
             return

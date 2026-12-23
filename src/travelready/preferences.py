@@ -47,6 +47,8 @@ class Preferences:
     xbox_offline_since: str = ""
     #: Battery, Balanced or Performance for the library, and per game ID.
     preset: str = "balanced"
+    #: Whether Deck Verified reports are used when choosing settings.
+    deck_verified: bool = True
     game_presets: Dict[str, str] = field(default_factory=dict)
 
     @classmethod

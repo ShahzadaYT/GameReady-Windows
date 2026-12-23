@@ -1,0 +1,778 @@
+"""The real data behind the handheld screens.
+
+Reads are called on every redraw, so they only touch memory and small files;
+anything that probes the PC, the network or a game folder runs on a thread and
+comes back through :meth:`EngineBackend.post`.
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import threading
+import webbrowser
+from datetime import date, datetime
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Sequence
+
+from .. import (__version__, appstate, classification, device as device_mod,
+                discovery, doctor, environment, launch_tester as lt, launchers, offline,
+                prepare_run, tasks)
+from ..apppaths import data_dir, data_file
+from ..library import (LIBRARY_FILE, SCAN_FOLDERS_FILE, VERIFY_AUTO, GameEntry, export_games,
+                       import_games, load_library, load_scan_folders, merge_library_updates,
+                       save_library)
+from ..optimiser import catalog, transaction as tx
+from ..optimiser.profiles import rog_ally_life_search_url
+from ..preferences import Preferences, set_device_override
+from ..textnorm import atomic_write
+from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
+                    Trip)
+
+STORES = {"steam": "Steam", "epic": "Epic", "xbox": "Xbox", "ea": "EA", "ubisoft": "Ubisoft",
+          "battlenet": "Battle.net", "gog": "GOG"}
+ALREADY_SET = "Already set this way."
+UNCLOSABLE = "cannot be closed safely"
+
+
+def pretty(value: str) -> str:
+    text = str(value).replace("_", " ")
+    return text[:1].upper() + text[1:]
+
+
+def _store(launcher: str) -> str:
+    return STORES.get(launcher, "Other")
+
+
+def _legacy_scan_folders() -> List[str]:
+    """v0.4.0 kept the folders it scanned in the window's own settings file."""
+    try:
+        data = json.loads(data_file("gui_settings.json").read_text(encoding="utf-8"))
+        return [str(f) for f in data.get("scan_folders") or []]
+    except (OSError, ValueError, AttributeError):
+        return []
+
+
+class EngineBackend:
+    def __init__(self) -> None:
+        self.app = None
+        self._events: "queue.Queue[Callable[[], None]]" = queue.Queue()
+        self.runner = tasks.TaskRunner()
+        self.cancel_event = threading.Event()
+        self._previews: Dict[tuple, object] = {}     # (id, preset, source) -> (Preview, undo)
+        self._looking: set = set()
+        self._device = "Looking…"
+        self._launchers: Dict[str, Optional[bool]] = {}
+        self.state = appstate.AppState(environment=environment.current(check_network=False))
+        entries, self.load_message = load_library(data_file(LIBRARY_FILE))
+        self.state.set_entries(entries)
+
+    # -- wiring --------------------------------------------------------------
+    def attach(self, app) -> None:
+        self.app = app
+        self._probe()
+        app.after(100, self._pump)
+        app.after(300, self._offer_resume)
+
+    def post(self, job: Callable[[], None]) -> None:
+        """Run ``job`` on the Tk thread. Safe to call from any thread."""
+        self._events.put(job)
+
+    def _pump(self) -> None:
+        self.drain()
+        self.app.after(100, self._pump)
+
+    def drain(self) -> None:
+        while True:
+            try:
+                job = self._events.get_nowait()
+            except queue.Empty:
+                break
+            job()
+        self.runner.pump()          # after the progress messages, so the result wins
+
+    @property
+    def busy(self) -> bool:
+        return self.runner.busy
+
+    def _task(self, title: str, work: Callable[[], object], done: Callable[[object], None],
+              total: int = 0) -> Optional[str]:
+        """Run ``work`` off the Tk thread behind a progress screen with Stop."""
+        if self.busy:
+            return "Something else is still running."
+
+        def finished(task) -> None:
+            self.app.hide_progress()
+
+        def failed(task) -> None:
+            self.app.hide_progress()
+            self._save()
+            self.app.dialog(f"{title} failed", str(task.error_summary))
+
+        def stopped(task) -> None:
+            self.app.hide_progress()
+            if task.result is not None:
+                done(task.result)
+            else:
+                self.app.refresh()
+
+        def succeeded(task) -> None:
+            self.app.hide_progress()
+            done(task.result)
+
+        self.cancel_event.clear()
+        self.app.show_progress(title, 0, total)
+        self.runner.start(title, lambda _context: work(), on_success=succeeded,
+                          on_cancelled=stopped, on_failure=failed,
+                          stop_event=self.cancel_event)
+        return None
+
+    def _progress(self, title: str, total: int = 0):
+        """``(on_progress, on_game)`` for an engine run, safe from its thread."""
+        count = [0]
+
+        def show(message: str) -> None:
+            self.post(lambda: self.busy and self.app.show_progress(
+                message.strip() or title, count[0], total))
+
+        def game_done(_entry) -> None:
+            count[0] += 1
+            self.post(self._save)
+
+        return show, game_done
+
+    def _probe(self) -> None:
+        def work() -> None:
+            device = device_mod.resolve_device()
+            found = {}
+            for key in STORES:
+                try:
+                    found[key] = launchers.ADAPTERS[key].launcher_installed(refresh=True)
+                except Exception:           # one store's probe must not hide the others
+                    found[key] = None
+            self.post(lambda: self._probed(device, found))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _probed(self, device, found) -> None:
+        self._device, self._launchers = device.name, found
+        if self.app is not None and self.app.screen == "settings":
+            self.app.refresh()
+
+    # -- library -------------------------------------------------------------
+    def _save(self) -> None:
+        save_library(self.state.entries, data_file(LIBRARY_FILE))
+
+    def _changed(self, entries: Sequence[GameEntry]) -> None:
+        self.state.set_entries(list(entries))
+        self._previews.clear()
+        self._save()
+
+    def _identity(self, game_id: str):
+        return next((i for i in self.state.identities if i.key == game_id), None)
+
+    def _entries(self) -> List[GameEntry]:
+        """The copy of each game that is checked and prepared."""
+        return [inst.entry for inst in (i.best_installation() for i in self.state.identities)
+                if inst is not None]
+
+    def _game(self, identity, trip, causes) -> Game:
+        status = offline.game_status(identity, trip)
+        short, explanation = status.short, status.reason
+        cause = causes.get(identity.key, "")
+        if status.status == offline.NEEDS_YOU and cause and not cause.startswith(UNCLOSABLE):
+            # What the last run saw beats what can be guessed from the record.
+            short = "sign in" if cause.startswith("Sign in") else short
+            explanation = f"{cause}. {explanation}"
+        inst = identity.best_installation()
+        return Game(identity.key, identity.canonical_title,
+                    _store(inst.entry.launcher if inst else ""),
+                    Status(offline.STATUSES.index(status.status)), short, explanation)
+
+    def _causes(self) -> Dict[str, str]:
+        run = prepare_run.load_run()
+        return dict(run.causes) if run else {}
+
+    # -- reads ---------------------------------------------------------------
+    def trip(self) -> Trip:
+        trip = offline.Trip.load()
+        identities = self.state.identities
+        causes = self._causes()
+        games = tuple(self._game(i, trip, causes) for i in identities)
+        statuses = [offline.game_status(i, trip) for i in identities]
+        launchable = sum(
+            1 for identity, status in zip(identities, statuses)
+            if status.launch_again and not causes.get(identity.key, "").startswith(UNCLOSABLE))
+        ready_until = min((s.expires for s in statuses if s.expires and s.status
+                           in (offline.PROVEN, offline.LAUNCHED)), default=None)
+        if not games:
+            step, count = "scan", 0
+        elif launchable:
+            step, count = "prepare", launchable
+        elif any(s.status == offline.LAUNCHED or s.short == "needs internet" for s in statuses):
+            step, count = "rehearse", 0
+        else:
+            count = sum(1 for g in games if g.status <= Status.EXPIRES)
+            step = "blocked" if count else "ready"
+        return Trip(trip.return_date, games, step, count, ready_until)
+
+    def library(self):
+        trip, causes = offline.Trip.load(), self._causes()
+        return tuple(self._game(i, trip, causes) for i in self.state.identities)
+
+    def app_settings(self) -> AppSettings:
+        prefs = Preferences.load()
+        states = {True: "Found", False: "Not installed", None: "Unknown"}
+        return AppSettings(
+            self._device,
+            tuple((name, states[self._launchers[key]] if key in self._launchers else "Looking…")
+                  for key, name in STORES.items()),
+            (Source("deckverified", "Deck Verified", prefs.deck_verified),),
+            tuple(Backup(b.backup_path, b.game_name or Path(b.original_path).name,
+                         _when(b.created_at)) for b in tx.list_backups()),
+            prefs.preset if prefs.preset in catalog.PRESETS else "balanced",
+        )
+
+    # -- settings ------------------------------------------------------------
+    def _settings_key(self, entry: GameEntry) -> tuple:
+        prefs = Preferences.load()
+        return entry.id, catalog.preset_for(entry, prefs), prefs.deck_verified
+
+    def game_page(self, game_id: str) -> Optional[GamePage]:
+        identity = self._identity(game_id)
+        inst = identity.best_installation() if identity else None
+        if inst is None:
+            return None
+        game = self._game(identity, offline.Trip.load(), self._causes())
+        entry = inst.entry
+        key = self._settings_key(entry)
+        cached = self._previews.get(key)
+        if cached is None:
+            self._look_up(game_id, entry, key)
+            return GamePage(game, GameSettings(key[1], loading=True))
+        if isinstance(cached, str):
+            return GamePage(game, GameSettings(key[1], blocked_reason=cached, can_apply=False))
+        preview, can_undo = cached
+        rows = tuple(
+            Setting(pretty(r.setting), pretty(r.current) if r.current is not None else None,
+                    pretty(r.proposed), r.applicable,
+                    r.changed if r.applicable
+                    else str(r.current or "").lower() != r.proposed.lower())
+            for r in preview.rows)
+        already = preview.reason == ALREADY_SET
+        notes = list(preview.notes) + ([preview.reason] if already else [])
+        return GamePage(game, GameSettings(
+            key[1], rows, preview.source, "" if already else preview.reason, " ".join(notes),
+            preview.can_apply, can_undo))
+
+    def _look_up(self, game_id: str, entry: GameEntry, key: tuple) -> None:
+        if key in self._looking:
+            return
+        self._looking.add(key)
+
+        def work() -> None:
+            try:
+                preview = catalog.preview(entry, key[1], reports=None if key[2] else [])
+                result = (preview, _can_undo(preview.file_path))
+            except Exception as exc:        # shown on the page, not lost on a thread
+                result = f"The settings could not be worked out: {exc}"
+            self.post(lambda: arrived(result))
+
+        def arrived(result) -> None:
+            self._looking.discard(key)
+            self._previews[key] = result
+            if self.app and self.app.screen == "game" and self.app.game_id == game_id:
+                self.app.refresh()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _entry(self, game_id: str) -> GameEntry:
+        return self._identity(game_id).best_installation().entry
+
+    def select_preset(self, game_id: str, preset: str) -> None:
+        prefs = Preferences.load()
+        prefs.game_presets[self._entry(game_id).id] = preset
+        prefs.save()
+
+    def set_default_preset(self, preset: str) -> None:
+        prefs = Preferences.load()
+        prefs.preset = preset
+        prefs.save()
+
+    def set_source(self, source_id: str, enabled: bool) -> None:
+        prefs = Preferences.load()
+        prefs.deck_verified = enabled
+        prefs.save()
+
+    def apply(self, game_id: str) -> Optional[str]:
+        entry = self._entry(game_id)
+        cached = self._previews.get(self._settings_key(entry))
+        if not isinstance(cached, tuple):
+            return "The settings are still being looked up."
+
+        def done(_record) -> None:
+            self._previews.clear()
+            self.app.refresh()
+
+        return self._task("Applying the settings",
+                          lambda: catalog.apply(entry, cached[0]), done)
+
+    def undo(self, game_id: str) -> Optional[str]:
+        entry = self._entry(game_id)
+
+        def done(_record) -> None:
+            self._previews.clear()
+            self.app.refresh()
+
+        return self._task("Undoing", lambda: catalog.undo(entry), done)
+
+    def restore_backup(self, backup_id: str) -> Optional[str]:
+        backup = next((b for b in tx.list_backups() if b.backup_path == backup_id), None)
+        if backup is None:
+            return "That backup is no longer there."
+        entry = next((e for e in self.state.entries if e.name == backup.game_name), None)
+
+        def work():
+            if entry is not None:
+                problems = tx.check_preconditions(entry, None, backup.original_path)
+                if problems:
+                    raise tx.TransactionError(" ".join(problems))
+            return tx.restore_game_settings(backup)
+
+        def done(_result) -> None:
+            self._previews.clear()
+            self.app.refresh()
+            self.app.dialog("Restored", backup.original_path)
+
+        return self._task("Restoring", work, done)
+
+    def optimise(self) -> Optional[str]:
+        entries = self._entries()
+        source = Preferences.load().deck_verified
+
+        def work():
+            lines, changed = [], 0
+            show, _ = self._progress("Optimising", len(entries))
+            for entry in entries:
+                if self.cancel_event.is_set():
+                    lines.append(("Stopped", "the rest were not touched"))
+                    break
+                show(entry.name)
+                try:
+                    preview = catalog.preview(
+                        entry, catalog.preset_for(entry, Preferences.load()),
+                        reports=None if source else [])
+                    if preview.can_apply:
+                        catalog.apply(entry, preview)
+                        changed += 1
+                        lines.append((entry.name, "Changed"))
+                    else:
+                        lines.append((entry.name, preview.reason))
+                except Exception as exc:    # one game must not end the rest
+                    lines.append((entry.name, str(exc)))
+            return changed, lines
+
+        def done(result) -> None:
+            changed, lines = result
+            self._previews.clear()
+            self.app.refresh()
+            self.app.choose(f"Changed {changed} of {len(entries)} games", lines,
+                            columns=(0.0, 0.34))
+
+        return self._task("Optimising", work, done, len(entries))
+
+    # -- preparing -----------------------------------------------------------
+    def set_return_date(self, day: Optional[date]) -> None:
+        offline.set_trip(return_date=day.isoformat() if day else "")
+
+    def prepare(self) -> None:
+        """Ask for the date, plan once, show that list, run exactly it."""
+        if not self.state.identities:
+            self.scan()
+            return
+        back = offline.Trip.load().return_date
+        if back is None or back < date.today():
+            def chosen(day) -> None:
+                self.set_return_date(day)
+                self.app.refresh()
+                self._ask_xbox()
+
+            self.app.pick_date("When are you back?", None, chosen,
+                               extra=("No date", lambda: chosen(None)))
+            return
+        self._ask_xbox()
+
+    def _ask_xbox(self) -> None:
+        if (offline.Trip.load().xbox_offline_since
+                or not any(e.launcher == "xbox" for e in self._entries())):
+            self._plan()
+            return
+
+        def since(day: date) -> None:
+            offline.set_trip(xbox_offline_since=day.isoformat())
+            self._plan()
+
+        self.app.dialog(
+            "Xbox offline play",
+            "Is Xbox app > Settings > App > Offline permissions enabled on this device? "
+            "Only launches after it was turned on count.",
+            (("Cancel", None), ("Not yet", self._plan),
+             ("On from today", lambda: since(date.today())),
+             ("On since earlier", self._ask_xbox_date)))
+
+    def _ask_xbox_date(self, then: Optional[Callable[[], None]] = None) -> None:
+        def chosen(day: date) -> None:
+            offline.set_trip(xbox_offline_since=day.isoformat())
+            (then or self._plan)()
+
+        self.app.pick_date("Offline permissions on since", date.today(), chosen,
+                           minimum=None, maximum=date.today())
+
+    def _plan(self, only: Sequence[str] = ()) -> Optional[str]:
+        identities = [i for i in self.state.identities if not only or i.key in only]
+        options = prepare_run.PrepareOptions()
+
+        def work():
+            blockers, warnings = prepare_run.preflight()
+            return blockers, warnings, prepare_run.plan_run(
+                identities, options, env=environment.current())
+
+        def done(result) -> None:
+            blockers, warnings, (targets, skipped) = result
+            names = {i.key: i.canonical_title for i in identities}
+            if blockers:
+                self.app.dialog("Cannot start yet", " ".join(blockers))
+            elif not targets:
+                self.app.choose("Nothing to launch",
+                                [(names[k], why) for k, why in skipped.items()],
+                                columns=(0.0, 0.34))
+            else:
+                self.app.choose(
+                    f"Start {len(targets)} game{'' if len(targets) == 1 else 's'}?",
+                    [(i.canonical_title, _store(i.best_installation().entry.launcher))
+                     for i in targets],
+                    message=" ".join(warnings + [
+                        "Each one is started and closed, one at a time."]),
+                    columns=(0.0, 0.7),
+                    buttons=(("Cancel", None),
+                             ("Start", lambda: self._run(identities, options,
+                                                         (targets, skipped)))))
+
+        return self._task("Checking what needs doing", work, done)
+
+    def _run(self, identities, options, plan) -> Optional[str]:
+        saved = prepare_run.load_run() if options.resume else None
+        total = len(plan[0]) if plan else len(saved.remaining) if saved else 0
+        show, game_done = self._progress("Preparing", total)
+
+        def work():
+            return prepare_run.run_preparation(
+                identities, options, env=environment.current(), plan=plan,
+                on_progress=show, on_game=game_done, stop_event=self.cancel_event)
+
+        def done(run) -> None:
+            self._save()
+            self.state.invalidate_readiness()
+            self.app.refresh()
+            text = prepare_run.render_run_report(run, identities)
+            buttons = [("Close", None)]
+            if run.causes:
+                keys = list(run.causes)
+                buttons.append((f"Retry {len(keys)}", lambda: self._plan(keys)))
+            self.app.choose("Preparation", [(line,) for line in text.splitlines()],
+                            columns=(0.0,), buttons=buttons)
+
+        return self._task("Preparing", work, done, total)
+
+    def _offer_resume(self) -> None:
+        run = prepare_run.load_run()
+        if run and run.resumable:
+            self.app.dialog(
+                "Continue the last run?",
+                f"It stopped after {run.completed} of {run.total} games.",
+                (("Not now", None), ("Continue", self.resume)))
+
+    def resume(self) -> Optional[str]:
+        run = prepare_run.load_run()
+        if not (run and run.resumable):
+            return "There is no unfinished run."
+        return self._run(self.state.identities,
+                         prepare_run.PrepareOptions(resume=True), None)
+
+    def rehearse(self, game_id: Optional[str]) -> None:
+        identities = [i for i in self.state.identities if game_id in (None, i.key)]
+
+        def work():
+            show, game_done = self._progress("Rehearsing")
+            return prepare_run.run_rehearsal(identities, on_progress=show, on_game=game_done,
+                                             stop_event=self.cancel_event)
+
+        def done(state) -> None:
+            self._save()
+            self.state.invalidate_readiness()
+            self.app.refresh()
+            self.app.dialog("Rehearsal", getattr(state, "halted_reason", "")
+                            or "Finished. Turn airplane mode off again.")
+
+        self.app.dialog(
+            "Rehearse offline",
+            "Turn on airplane mode and unplug any network cable, then press Start. Games "
+            "already started online are started and closed one at a time.",
+            (("Cancel", None), ("Airplane mode settings", self._airplane_then(game_id)),
+             ("Start", lambda: self._task("Rehearsing", work, done))))
+
+    def _airplane_then(self, game_id):
+        def go() -> None:
+            offline.open_airplane_settings()
+            self.rehearse(game_id)          # ask again, so Start is one press away
+
+        return go
+
+    def stop(self) -> None:
+        self.runner.cancel()
+
+    def _start_games(self, entries: List[GameEntry]) -> Optional[str]:
+        """Start and close these, so any store sign-in window shows up now."""
+        show, game_done = self._progress("Starting", len(entries))
+
+        def work():
+            def finished(entry, result) -> None:
+                if result is not None:
+                    lt.record(entry, result)
+                game_done(entry)
+
+            return lt.run_sequential_queue(entries, mode=lt.MODE_SMOKE, on_result=finished,
+                                           on_progress=show, stop_event=self.cancel_event)
+
+        def done(state) -> None:
+            self._save()
+            self.app.refresh()
+            self.app.dialog("Done", getattr(state, "halted_reason", "")
+                            or "If a store asked you to sign in, do that and try again.")
+
+        return self._task("Starting", work, done, len(entries))
+
+    def _confirm_start(self, entries: List[GameEntry]) -> None:
+        if not entries:
+            self.app.dialog("Nothing to start", "Scan for games first.")
+            return
+        self.app.dialog(
+            "Start and close these games?",
+            ", ".join(f"{e.name} ({_store(e.launcher)})" for e in entries),
+            (("Cancel", None), ("Start", lambda: self._start_games(entries))))
+
+    # -- adding and removing -------------------------------------------------
+    def scan(self) -> Optional[str]:
+        folders = load_scan_folders(data_file(SCAN_FOLDERS_FILE)) or _legacy_scan_folders()
+        show, _ = self._progress("Scanning")
+
+        def work():
+            return discovery.auto_scan(cancel_event=self.cancel_event, progress=show,
+                                       custom_folders=folders)
+
+        def done(found) -> None:
+            merged, added, updated = merge_library_updates(self.state.entries, found)
+            launchers.forget_presence()
+            classification.clear_evidence_cache()
+            self._changed(merged)
+            self.app.refresh()
+            self._probe()
+            self.app.dialog("Scan finished",
+                            f"{added} new, {updated} updated. "
+                            f"{len(self.state.identities)} games in your library.")
+
+        return self._task("Scanning for games", work, done)
+
+    def _add_folder(self) -> None:
+        def chosen(folder: str) -> None:
+            folders = load_scan_folders(data_file(SCAN_FOLDERS_FILE)) or _legacy_scan_folders()
+            if folder not in folders:
+                atomic_write(data_file(SCAN_FOLDERS_FILE), json.dumps(folders + [folder]))
+            self.scan()
+
+        self.app.browse("Choose a folder that holds games", chosen)
+
+    def _add_game(self) -> None:
+        def chosen(path: str) -> None:
+            folder = os.path.dirname(path)
+            entry = GameEntry(
+                name=os.path.basename(folder) or Path(path).stem,
+                launcher=discovery.infer_launcher_from_path(path), source="manual",
+                exe_path=path, install_dir=folder, working_dir=folder,
+                expected_process=os.path.basename(path), launch_method="exe",
+                origin="manual", category_override=classification.OVERRIDE_GAME)
+            self._changed(self.state.entries + [entry])
+            self.app.refresh()
+            self.app.dialog("Added", entry.name)
+
+        self.app.browse("Choose the game's program", chosen, suffixes=(".exe",))
+
+    def _mark(self, entries: Sequence[GameEntry], value: str) -> None:
+        for entry in entries:
+            classification.set_override(entry, value)
+        self._changed(self.state.entries)
+
+    def _hidden_games(self) -> None:
+        hidden = sorted(self.state.non_games, key=lambda e: e.name.lower())
+
+        def pick(index: int) -> str:
+            self._mark([hidden[index]], classification.OVERRIDE_GAME)
+            return f"{hidden[index].name} is now counted as a game."
+
+        self.app.choose(
+            "Found but not counted as games",
+            [(e.name, classification.classify_entry(e).reason) for e in hidden],
+            message="Select one to count it as a game.", on_pick=pick, columns=(0.0, 0.34),
+            buttons=(("Close", None),))
+
+    def _import(self) -> None:
+        def chosen(path: str) -> None:
+            try:
+                imported, message = import_games(Path(path))
+            except (ValueError, OSError) as exc:
+                self.app.dialog("Import failed", str(exc))
+                return
+            merged, added, updated = merge_library_updates(self.state.entries, imported)
+            self._changed(merged)
+            self.app.refresh()
+            self.app.dialog("Imported", f"{message} {added} new, {updated} updated.")
+
+        self.app.browse("Choose a library file", chosen, suffixes=(".json", ".csv", ".txt"))
+
+    def _export(self) -> None:
+        def chosen(folder: str) -> None:
+            path = Path(folder) / "TravelReady library.json"
+            export_games(self.state.entries, path)
+            self.app.dialog("Exported", str(path))
+
+        self.app.browse("Choose where to save the library", chosen)
+
+    def _trip_report(self) -> None:
+        trip, causes = offline.Trip.load(), self._causes()
+        games = sorted((self._game(i, trip, causes) for i in self.state.identities),
+                       key=lambda g: (g.status, g.name.lower()))
+        lines = [f"TravelReady {__version__} trip report, {date.today():%d %b %Y}",
+                 f"Return date: {trip.return_date or 'not set'}", ""]
+        for g in games:
+            lines += [f"{g.name} [{g.store}]: {g.badge}", f"    {g.explanation}"]
+
+        def save(folder: str) -> None:
+            path = Path(folder) / "TravelReady trip report.txt"
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.app.dialog("Saved", str(path))
+
+        self.app.choose("Trip report", [(line,) for line in lines], columns=(0.0,),
+                        buttons=(("Close", None), ("Save to a folder", lambda: self.app.browse(
+                            "Choose where to save the report", save))))
+
+    def _diagnostics(self) -> Optional[str]:
+        def work():
+            return doctor.run_doctor(library_path=data_file(LIBRARY_FILE))
+
+        def done(report) -> None:
+            self.app.choose(
+                "Diagnostics",
+                [(f.name, f"{f.status}: {f.detail}") for f in report.findings],
+                message=f"TravelReady {__version__}. Data: {data_dir()}",
+                columns=(0.0, 0.34))
+
+        return self._task("Checking this PC", work, done)
+
+    def _choose_device(self) -> None:
+        keys = [""] + list(device_mod.KNOWN_DEVICES)
+        names = ["Detect automatically"] + [device_mod.device_name(k) for k in keys[1:]]
+
+        def pick(index: int) -> None:
+            set_device_override(keys[index])
+            self._previews.clear()
+            self._device = "Looking…"
+            self._probe()
+
+        self.app.choose("Which device is this?", [(n,) for n in names], on_pick=pick,
+                        columns=(0.0,), buttons=(("Cancel", None),))
+
+    def _forget(self, identity) -> None:
+        ids = {inst.entry.id for inst in identity.installations}
+
+        def remove() -> None:
+            self._changed([e for e in self.state.entries if e.id not in ids])
+            self.app.show("games")
+
+        self.app.dialog(
+            f"Remove {identity.canonical_title}?",
+            "It leaves the list; nothing is uninstalled. A later scan can find it again.",
+            (("Cancel", None), ("Remove", remove)))
+
+    # -- menus ---------------------------------------------------------------
+    def actions(self, where: str, game_id: Optional[str] = None):
+        """``(label, action)`` pairs for a menu on the games, game or settings screen."""
+        if where == "games":
+            return (("Add a folder of games", self._add_folder),
+                    ("Add one game by its program", self._add_game),
+                    ("Hidden games and other programs", self._hidden_games),
+                    ("Import a library file", self._import),
+                    ("Export the library", self._export))
+        if where == "tools":
+            return (("Set the return date", lambda: self.app.pick_date(
+                        "When are you back?", offline.Trip.load().return_date,
+                        lambda d: self._run_then_refresh(lambda: self.set_return_date(d)))),
+                    ("Xbox offline permissions: since when",
+                     lambda: self._ask_xbox_date(self.app.refresh)),
+                    ("Start one game per store (sign-in check)", lambda: self._confirm_start(
+                        lt.one_per_store(self._entries()))),
+                    ("Rehearse every game offline", lambda: self.rehearse(None)),
+                    ("Open airplane mode settings", offline.open_airplane_settings),
+                    ("Continue an unfinished run", self.resume),
+                    ("Trip report", self._trip_report),
+                    ("Choose this device", self._choose_device),
+                    ("Diagnostics", self._diagnostics))
+        identity = self._identity(game_id)
+        if identity is None:
+            return ()
+        entries = [inst.entry for inst in identity.installations]
+        best = identity.best_installation()
+
+        def result(value: str):
+            def mark() -> None:
+                entry = best.entry
+                entry.last_result = value
+                entry.offline_failed_at = ""
+                if not value:
+                    entry.online_launch_at = entry.offline_verified_at = ""
+                self.state.invalidate_readiness()
+                self._save()
+
+            return mark
+
+        def hide() -> None:
+            self._mark(entries, classification.OVERRIDE_NOT_GAME)
+            self.app.show("games")
+
+        return (("Start it now (sign-in check)", lambda: self._confirm_start([best.entry])),
+                ("Mark: it started for me", result(lt.STATUS_MANUAL)),
+                ("Mark: it did not start", result(lt.STATUS_FAIL)),
+                ("Forget its results", result("")),
+                ("It is not a game (hide it)", hide),
+                ("Remove from the library", lambda: self._forget(identity)),
+                ("Open the ROG Ally Life guide in the browser",
+                 lambda: webbrowser.open(rog_ally_life_search_url(identity.canonical_title))))
+
+    def _run_then_refresh(self, action) -> None:
+        action()
+        self.app.refresh()
+
+
+def _when(stamp: str) -> str:
+    try:
+        return datetime.fromisoformat(stamp).astimezone().strftime("%d %b, %H:%M")
+    except ValueError:
+        return stamp
+
+
+def _can_undo(path: str) -> bool:
+    """Whether ``catalog.undo`` has something to put back."""
+    if not path or not os.path.isfile(path):
+        return False
+    same, current = os.path.normcase(path), tx.file_hash(path)
+    return any(os.path.normcase(b.original_path) == same and b.sha256 != current
+               for b in tx.list_backups())

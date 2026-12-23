@@ -111,6 +111,12 @@ class DemoBackend:
         self._record("rehearse", game_id)
         return "Turn on airplane mode, then run the rehearsal again."
 
+    def scan(self):
+        self._record("scan")
+
+    def actions(self, where, game_id=None):
+        return ((f"Example action ({where})", lambda: self._record("action", where, game_id)),)
+
     def stop(self):
         self._record("stop")
 

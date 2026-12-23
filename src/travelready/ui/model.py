@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from enum import IntEnum
-from typing import Optional, Protocol, Tuple
+from typing import Callable, Optional, Protocol, Sequence, Tuple
 
 PRESETS: Tuple[Tuple[str, str], ...] = (
     ("battery", "Battery"), ("balanced", "Balanced"), ("performance", "Performance"),
@@ -59,8 +59,8 @@ class Game:
 class Trip:
     return_date: Optional[date]         # None: not set yet
     games: Tuple[Game, ...]
-    next_step: str                      # "prepare" | "rehearse" | "ready"
-    count: int = 0                      # games "prepare" would launch
+    next_step: str                      # "scan" | "prepare" | "rehearse" | "ready" | "blocked"
+    count: int = 0                      # games to launch, or that need the user
     ready_until: Optional[date] = None  # for "ready"
 
 
@@ -143,3 +143,7 @@ class Backend(Protocol):
     def restore_backup(self, backup_id: str) -> Optional[str]: ...
     def set_default_preset(self, preset: str) -> Optional[str]: ...
     def optimise(self) -> Optional[str]: ...
+    def scan(self) -> Optional[str]: ...
+    #: Menu entries for "games", "tools" or (with an ID) "game".
+    def actions(self, where: str, game_id: Optional[str] = None
+                ) -> Sequence[Tuple[str, Callable[[], Optional[str]]]]: ...

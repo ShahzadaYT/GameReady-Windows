@@ -150,6 +150,8 @@ class GameStatus:
     expires: Optional[date] = None
     #: Would another launch while online improve this?
     launch_again: bool = False
+    #: A few words for a badge; ``reason`` is the full sentence.
+    short: str = ""
 
 
 def unsupported(entry) -> bool:
@@ -167,8 +169,8 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
     online = _when(entry.online_launch_at)
     proven = _when(entry.offline_verified_at)
 
-    def needs(reason: str, again: bool = True) -> GameStatus:
-        return GameStatus(NEEDS_YOU, reason, launch_again=again)
+    def needs(short: str, reason: str, again: bool = True) -> GameStatus:
+        return GameStatus(NEEDS_YOU, reason, launch_again=again, short=short)
 
     if unsupported(entry):
         return GameStatus(WONT_WORK, "This game is marked as not playable offline.")
@@ -177,17 +179,17 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
         return GameStatus(WONT_WORK, "It did not start in the offline rehearsal on "
                           f"{failed.astimezone():%d %b}.", launch_again=True)
     if result in _FAILED:
-        return needs(f"The last attempt ended in {result}.")
+        return needs("last start failed", f"The last attempt ended in {result}.")
     if launcher == "xbox":
         allowed = _when(trip.xbox_offline_since)
         if allowed is None:
-            return needs("Turn on Xbox app > Settings > App > Offline permissions "
+            return needs("allow Xbox offline", "Turn on Xbox app > Settings > App > Offline permissions "
                          "enabled, then launch this game again.")
         if online is None or online < allowed:
-            return needs("Not launched online since Offline permissions were turned "
+            return needs("launch it again", "Not launched online since Offline permissions were turned "
                          "on; launches from before that do not count.")
         if trip.windows_build and entry.windows_build != trip.windows_build:
-            return needs("Windows was updated since the last launch. Launch it again.")
+            return needs("Windows updated", "Windows was updated since the last launch. Launch it again.")
         # A rehearsal from before either change proves nothing now.
         if proven and (proven < allowed or (
                 trip.windows_build
@@ -195,19 +197,19 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
             proven = None
     if online is None and proven is None:
         if result == "PASS":
-            return needs("Launched, not confirmed online. Launch it again.")
+            return needs("launch it again", "Launched, not confirmed online. Launch it again.")
         if result:
-            return needs("Confirmed by you, not checked by TravelReady.")
-        return needs("Not launched yet.")
+            return needs("not checked yet", "Confirmed by you, not checked by TravelReady.")
+        return needs("not prepared yet", "Not launched yet.")
     if launcher == "battlenet" and proven is None:
-        return needs("Needs internet. Only an offline rehearsal can show this game "
+        return needs("needs internet", "Needs internet. Only an offline rehearsal can show this game "
                      "works without it.", again=online is None)
 
     days = rule.owned_days if rule.owned_days and entry.ownership == "owned" else rule.days
     expires = None
     if days:
         if online is None:
-            return needs(f"Launch it online so the {days} days can be counted.")
+            return needs("launch it online", f"Launch it online so the {days} days can be counted.")
         launched_on = online.astimezone().date()
         expires = launched_on + timedelta(days=days)
         # The last day does not count: the hours may already have run out.
@@ -226,7 +228,7 @@ def game_status(identity, trip: Optional[Trip] = None) -> GameStatus:
     """The one status of one game: that of the copy TravelReady prepares."""
     installation = identity.best_installation()
     if installation is None:
-        return GameStatus(NEEDS_YOU, "Not installed.")
+        return GameStatus(NEEDS_YOU, "Not installed.", short="not installed")
     return evaluate(installation.entry, trip)
 
 

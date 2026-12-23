@@ -6,7 +6,7 @@ from pathlib import Path
 import tkinter as tk
 import pytest
 
-from travelready import artwork, readiness, vault_widgets
+from travelready import artwork, readiness
 from travelready.library import GameEntry
 
 
@@ -65,49 +65,3 @@ def test_offline_artwork_caching_from_xbox_manifest(tmp_path, monkeypatch):
     assert cached is not None
     assert cached.is_file()
     assert cached.parent == tmp_path / "data" / "artwork"
-
-
-def test_badge_info_distinguishes_all_six_readiness_states():
-    root = _root_or_skip()
-    root.withdraw()
-    try:
-        grid = vault_widgets.GameCardGrid(root, on_select=lambda _k: None)
-
-        c_untested, lbl_untested = grid._badge_info("READINESS_UNKNOWN", tested=False)
-        c_ready, lbl_ready = grid._badge_info("READY", tested=True)
-        c_action, lbl_action = grid._badge_info("ACTION_REQUIRED", tested=True)
-        c_warn, lbl_warn = grid._badge_info("READY_WITH_WARNINGS", tested=True)
-        c_blocked, lbl_blocked = grid._badge_info("NOT_READY", tested=True)
-        c_unknown, lbl_unknown = grid._badge_info("READINESS_UNKNOWN", tested=True)
-
-        assert lbl_untested == "Not tested"
-        assert c_untested != vault_widgets.COLOR_BLOCKED
-        assert lbl_ready == "Ready"
-        assert lbl_action == "Requires action"
-        assert lbl_warn == "Warning"
-        assert lbl_blocked == "Blocked"
-        assert c_blocked == vault_widgets.COLOR_BLOCKED
-        assert lbl_unknown == "Cannot determine"
-    finally:
-        root.destroy()
-
-
-def test_launcher_nav_bar_all_launchers_and_counts():
-    root = _root_or_skip()
-    root.withdraw()
-    selected = []
-    try:
-        nav = vault_widgets.LauncherNavBar(
-            root, readiness.TAB_ORDER, on_select=selected.append,
-        )
-        nav.set_counts({tab: idx + 1 for idx, tab in enumerate(readiness.TAB_ORDER)})
-        nav.set_active("Steam")
-        root.update_idletasks()
-        assert len(nav._hitboxes) == len(readiness.TAB_ORDER)
-        # Click the Xbox pill
-        x1, y1, x2, y2, tab = nav._hitboxes[1]
-        assert tab == "Xbox"
-        nav._on_click(type("E", (), {"x": (x1 + x2) / 2, "y": (y1 + y2) / 2})())
-        assert selected == ["Xbox"]
-    finally:
-        root.destroy()
