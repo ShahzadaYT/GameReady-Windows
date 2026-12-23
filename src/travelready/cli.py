@@ -165,25 +165,28 @@ def cmd_status(args) -> int:
 
 def _run_tests(entries: Sequence[GameEntry], args, mode: str) -> int:
     results = []
-    for index, entry in enumerate(entries, 1):
-        print(f"[{index}/{len(entries)}] {entry.name}", file=sys.stderr)
-        result = lt.run_test(
-            entry, mode=mode,
-            on_progress=_progress if args.verbose else None,
-            cleanup=args.cleanup,
-            smoke_duration=getattr(args, "smoke_duration", None),
-            manual_confirm=_ask_manual if not args.no_prompt else None,
-        )
+
+    def tested(entry, result):
+        lt.record(entry, result)
         results.append(result)
-        entry.last_result = result.status
-        if result.status == lt.STATUS_PASS:
-            entry.last_ready = result.finished_at
-        if result.corrected_process and not entry.expected_process:
-            entry.expected_process = result.corrected_process
         marker = "PASS" if result.status == lt.STATUS_PASS else result.status
-        print(f"    {marker}  {result.outcome}")
+        print(f"    {entry.name}: {marker}  {result.outcome}")
         if result.failure_hint:
             print(f"    hint: {result.failure_hint}")
+
+    def starting(entry):
+        print(f"[{len(results) + 1}/{len(entries)}] {entry.name}", file=sys.stderr)
+
+    state = lt.run_sequential_queue(
+        entries, mode=mode,
+        on_progress=_progress if args.verbose else None,
+        cleanup=args.cleanup,
+        smoke_duration=getattr(args, "smoke_duration", None),
+        manual_confirm=_ask_manual if not args.no_prompt else None,
+        on_start=starting, on_result=tested,
+    )
+    if state.halted_reason:
+        print(state.halted_reason, file=sys.stderr)
     history.append_results(results, _history_path(args))
     entries_all, _ = load_library(_library_path(args))
     by_id = {e.id: e for e in entries}
@@ -342,13 +345,21 @@ def cmd_prepare(args) -> int:
               file=sys.stderr)
         options.launch = False
 
+    if options.launch:
+        blockers, warnings = prepare_run.preflight()
+        for line in blockers + warnings:
+            print(line, file=sys.stderr)
+        if blockers:
+            return 1
+
+    def save_games(_entry=None):
+        by_id = {e.id: e for i in identities for e in i.entries}
+        save_library([by_id.get(e.id, e) for e in _load(args)], _library_path(args))
+
     run = prepare_run.run_preparation(
         identities, options, env=env, resolver=resolver,
-        on_progress=_progress if args.verbose else None)
-
-    entries = _load(args)
-    by_id = {e.id: e for i in identities for e in i.entries}
-    save_library([by_id.get(e.id, e) for e in entries], _library_path(args))
+        on_progress=_progress if args.verbose else None, on_game=save_games)
+    save_games()
 
     print()
     print(prepare_run.render_run_report(run, identities, resolver=resolver))
@@ -886,7 +897,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-cleanup", action="store_true",
                    help="leave games running after verifying them")
     p.add_argument("--stale-days", type=int, default=30)
-    p.add_argument("--smoke-duration", type=float, default=lt.SMOKE_DEFAULT_DURATION)
+    p.add_argument("--smoke-duration", type=float, default=lt.SMOKE_DEFAULT_DURATION,
+                   help="seconds a game's window must stay up (a first launch gets at least 90)")
     p.add_argument("--reverify", action="store_true",
                    help="re-verify games that already passed")
     p.add_argument("--offline", action="store_true")

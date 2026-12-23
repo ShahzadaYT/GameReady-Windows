@@ -190,6 +190,8 @@ class LauncherAdapter:
         from .launch_tester import build_detection_plan
 
         plan = build_detection_plan(entry)
+        if plan.package_family:
+            return _full("known app package")
         if plan.process_names:
             return _full("known process name")
         if plan.install_dir:

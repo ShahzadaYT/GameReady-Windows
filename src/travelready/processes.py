@@ -92,6 +92,8 @@ class ProcInfo:
     #: (UTC FILETIME, to the microsecond), or "" when not known. Windows reuses
     #: PIDs; the PID and the start time together identify one process.
     started: str = ""
+    #: Package family name of a Store or Xbox app, "" for anything else.
+    package: str = ""
 
     @property
     def key(self) -> str:
@@ -146,6 +148,16 @@ class ProcessTable:
 
     def invalidate(self) -> None:
         """Drop any cached snapshot. Tables without a cache need do nothing."""
+
+    def windows(self) -> Dict[int, bool]:
+        """PIDs that own a visible window: ``True`` when Windows says it hangs."""
+        return {}
+
+    def pids_in_package(self, family: str) -> List[int]:
+        low = str(family or "").strip().lower()
+        if not low:
+            return []
+        return sorted(p.pid for p in self.snapshot() if p.package.lower() == low)
 
     # -- identity ------------------------------------------------------------
 
@@ -276,14 +288,18 @@ class ProcessTable:
                 f"system process. TravelReady never terminates these."
             )
         ok = self._kill(pid, force)
-        return ok, (f"PID {pid} ({name}) "
-                    f"{'force-terminated' if force else 'asked to close'}"
-                    if ok else f"PID {pid} ({name}) could not be terminated")
+        done = "force-terminated" if force else "asked to close"
+        if ok:
+            return ok, f"PID {pid} ({name}) {done}"
+        # Not gone yet is not the same as refused: a game takes time to exit.
+        return ok, (f"PID {pid} ({name}) could not be force-terminated" if force
+                    else f"PID {pid} ({name}) asked to close; still running")
 
     def terminate_tree(self, pid: int, graceful_wait: float = 3.0,
                        force_wait: float = 3.0, sleep=time.sleep, *,
                        expected: Optional[ProcInfo] = None,
-                       assessment=None) -> tuple[bool, List[str]]:
+                       assessment=None, clock=time.time,
+                       repeat: float = 10.0) -> tuple[bool, List[str]]:
         """Close ``pid`` and its descendants: ask first, then force if allowed.
 
         Force is used only when ``assessment`` (an
@@ -326,9 +342,15 @@ class ProcessTable:
 
         for p in reversed(targets):                      # children first
             close(p, force=False)
-        deadline = time.time() + graceful_wait
-        while time.time() < deadline and any(ours(p) for p in targets):
+        deadline = clock() + graceful_wait
+        again = clock() + repeat
+        while clock() < deadline and any(ours(p) for p in targets):
             sleep(0.25)
+            if clock() >= again:          # a game may miss or delay the first one
+                again = clock() + repeat
+                for p in reversed(targets):
+                    if ours(p):
+                        close(p, force=False)
 
         may_force = (assessment is not None and not assessment.protected
                      and not protected)
@@ -339,8 +361,8 @@ class ProcessTable:
         elif survivors:
             for p in reversed(survivors):
                 close(p, force=True)
-            deadline = time.time() + force_wait
-            while time.time() < deadline and any(ours(p) for p in survivors):
+            deadline = clock() + force_wait
+            while clock() < deadline and any(ours(p) for p in survivors):
                 sleep(0.25)
 
         remaining = [p for p in targets if ours(p)]
@@ -458,6 +480,10 @@ class WindowsProcessTable(ProcessTable):
                 ctypes.POINTER(wintypes.DWORD),
             ]
             k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+            k32.GetPackageFamilyName.argtypes = [
+                wintypes.HANDLE, ctypes.POINTER(ctypes.c_uint32), wintypes.LPWSTR]
+            k32.GetPackageFamilyName.restype = ctypes.c_long
+            family = ctypes.create_unicode_buffer(256)
 
             snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
             if snap == INVALID_HANDLE_VALUE or not snap:
@@ -475,6 +501,7 @@ class WindowsProcessTable(ProcessTable):
                     name = str(pe.szExeFile or "").strip()
                     exe_path = ""
                     started = ""
+                    package = ""
                     if pid > 0:
                         hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
                         if hproc:
@@ -487,10 +514,14 @@ class WindowsProcessTable(ProcessTable):
                                     ticks = (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
                                     # Whole microseconds, which is all CIM reports.
                                     started = str(ticks // 10 * 10)
+                                length = ctypes.c_uint32(len(family))
+                                # Non-zero means "not a packaged app".
+                                if not k32.GetPackageFamilyName(hproc, ctypes.byref(length), family):
+                                    package = family.value
                             finally:
                                 k32.CloseHandle(hproc)
                     rows.append(ProcInfo(pid=pid, name=name, ppid=ppid, exe_path=exe_path,
-                                         started=started))
+                                         started=started, package=package))
                     ok = k32.Process32NextW(snap, ctypes.byref(pe))
             finally:
                 k32.CloseHandle(snap)
@@ -531,6 +562,46 @@ class WindowsProcessTable(ProcessTable):
             rows.append(ProcInfo(pid=int(cols[1].strip()), name=cols[0].strip()))
         return rows, bool(rows)
 
+    def windows(self) -> Dict[int, bool]:
+        """Read-only: ``EnumWindows``, ``IsWindowVisible``, ``IsHungAppWindow``."""
+        if not IS_WINDOWS:
+            return {}
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32")
+        callback_type = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        user32.EnumWindows.argtypes = [callback_type, wintypes.LPARAM]
+        user32.EnumChildWindows.argtypes = [wintypes.HWND, callback_type, wintypes.LPARAM]
+        user32.IsWindowVisible.argtypes = [wintypes.HWND]
+        user32.IsHungAppWindow.argtypes = [wintypes.HWND]
+        user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND,
+                                                    ctypes.POINTER(wintypes.DWORD)]
+        found: Dict[int, bool] = {}
+
+        def record(hwnd, hung):
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            found[pid.value] = found.get(pid.value, True) and hung
+
+        @callback_type
+        def top(hwnd, _):
+            if user32.IsWindowVisible(hwnd):
+                hung = bool(user32.IsHungAppWindow(hwnd))
+                record(hwnd, hung)
+
+                # A Store (UWP) app's window sits inside one owned by Windows.
+                @callback_type
+                def child(inner, _):
+                    record(inner, hung)
+                    return True
+
+                user32.EnumChildWindows(hwnd, child, 0)
+            return True
+
+        user32.EnumWindows(top, 0)
+        return found
+
     def _kill(self, pid: int, force: bool) -> bool:
         if not IS_WINDOWS:
             return False
@@ -558,6 +629,12 @@ class FakeProcessTable(ProcessTable):
         self._schedule: List[tuple[float, str, ProcInfo]] = []
         self.killed: List[tuple[int, bool]] = []
         self.refused: List[int] = []
+        #: Every process has a responding window unless a test says otherwise.
+        self.no_window: set[int] = set()
+        self.hung: set[int] = set()
+
+    def windows(self) -> Dict[int, bool]:
+        return {pid: pid in self.hung for pid in self._rows if pid not in self.no_window}
 
     # -- scripting ---------------------------------------------------------
 

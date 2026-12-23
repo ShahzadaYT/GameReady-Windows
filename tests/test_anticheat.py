@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import threading
 import sys
 import time
 from pathlib import Path
@@ -262,15 +263,23 @@ def _short_waits(monkeypatch):
     monkeypatch.setattr(lt, "FORCE_WAIT", 0.3)
 
 
-def test_a_protected_game_that_ignores_close_is_not_forced_and_halts_the_queue(tmp_path):
+def stop_when_named():
+    """Stop arguments: end the run once it says a game is still open."""
+    stop = threading.Event()
+    return {"stop_event": stop,
+            "on_progress": lambda m: "still open" in m and stop.set()}
+
+
+def test_a_protected_game_that_ignores_close_is_not_forced_and_blocks_the_queue(tmp_path):
     table = StubbornTable()
     first = protected_entry(tmp_path)
-    state = run_queue([first, protected_entry(tmp_path / "2", "Second")], table)
+    state = run_queue([first, protected_entry(tmp_path / "2", "Second")], table,
+                      **stop_when_named())
 
     assert not [k for k in table.killed if k[1]], f"force used: {table.killed}"
     assert table.alive(100)
-    assert state.phase == "halted" and len(state.completed) == 1
-    assert "close it yourself" in state.halted_reason.lower()
+    assert state.phase == "stopped" and len(state.completed) == 1
+    assert "close it yourself" in state.completed[0][1].halt_reason.lower()
     assert state.completed[0][1].survivors == [100]
 
 
@@ -299,7 +308,7 @@ def test_no_cleanup_path_forces_a_protected_game(tmp_path, when):
                          validation_time=2, launch_timeout=10, exit_timeout=3)
     assert table.killed, "the game was never even asked to close"
     assert not [k for k in table.killed if k[1]], f"force used: {table.killed}"
-    assert result.halt_queue
+    assert result.survivors and not result.cleanup_ok
 
 
 def test_a_clear_game_is_still_forced(tmp_path):
@@ -371,9 +380,10 @@ def test_a_whole_test_run_leaves_a_real_protected_process_running(tmp_path):
     try:
         state = lt.run_sequential_queue([entry, entry], table=WindowsProcessTable(),
                                         starter=starter, validation_time=2,
-                                        launch_timeout=15, exit_timeout=2)
+                                        launch_timeout=15, exit_timeout=2,
+                                        **stop_when_named())
         assert started[0].poll() is None, state.completed[0][1].notes
-        assert len(started) == 1 and state.phase == "halted"
+        assert len(started) == 1 and state.phase == "stopped"
     finally:
         for proc in started:
             proc.kill()

@@ -52,11 +52,12 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Callable, List, Optional, Sequence
 
-from . import anticheat
+from . import anticheat, environment
 from .library import (
     GameEntry, as_path, effective_launch_method, effective_launch_target,
     is_pseudo_path,
 )
+from .apppaths import data_file
 from .processes import IS_WINDOWS, ProcInfo, ProcessTable, default_table
 from .textnorm import leaf
 
@@ -67,8 +68,11 @@ from .textnorm import leaf
 DEFAULT_LAUNCH_TIMEOUT = 60
 DEFAULT_VALIDATION_TIME = 15
 QUICK_VALIDATION_TIME = 5
-SMOKE_DEFAULT_DURATION = 10
-SMOKE_PRESETS = [5, 10, 15, 30]
+#: How long a game's window must stay up and responding. A first launch shows
+#: licence, sign-in and shader steps, so it gets longer. Tune on the device.
+FIRST_LAUNCH_SETTLE = 90
+SMOKE_DEFAULT_DURATION = 30
+SMOKE_PRESETS = [30, 60, 90, 120]
 MAX_RESPAWNS = 5
 
 EA_LAUNCHER_PHASE_TIMEOUT = 45
@@ -77,8 +81,17 @@ URI_LAUNCH_TIMEOUT = 90
 XBOX_LAUNCH_TIMEOUT = 90
 
 POLL_INTERVAL = 1
-GRACEFUL_WAIT = 3
-FORCE_WAIT = 3
+#: How long a game gets to close after being asked, and how often it is asked.
+GRACEFUL_WAIT = 60
+CLOSE_REPEAT = 10
+FORCE_WAIT = 5
+#: Everything must stay gone this long before the game counts as closed.
+CONFIRM_QUIET = 5
+#: While one will not close: how often it is named on screen and asked again.
+STILL_OPEN_REPEAT = 30
+#: Internet lost mid-run: how long to wait for it, and how often to look.
+INTERNET_WAIT = 15 * 60
+INTERNET_RETRY = 30
 
 #: Extra window after the launch timeout in which a late-starting game is still
 #: recognised — reported distinctly instead of as a plain timeout.
@@ -105,9 +118,11 @@ STATUS_MANUAL_REQUIRED = "MANUAL_REQUIRED"
 STATUS_ACCESS_DENIED = "ACCESS_DENIED"
 STATUS_NOT_FOUND = "NOT_FOUND"
 STATUS_STOPPED = "STOPPED"
+STATUS_NEEDS_YOU = "NEEDS_YOU"
 ALL_STATUSES = [
     STATUS_PASS, STATUS_FAIL, STATUS_TIMEOUT, STATUS_UNKNOWN, STATUS_MANUAL,
     STATUS_MANUAL_REQUIRED, STATUS_ACCESS_DENIED, STATUS_NOT_FOUND, STATUS_STOPPED,
+    STATUS_NEEDS_YOU,
 ]
 
 STAGE_LAUNCHER_STARTED = "LAUNCHER_STARTED"
@@ -132,6 +147,7 @@ VALID_EXE_SUFFIXES = (".exe", ".bat", ".cmd", ".ps1", ".com", ".lnk")
 
 # How the game process was identified, recorded on every result so the UI can
 # be honest about confidence instead of implying verification it did not do.
+VERIFIED_BY_PACKAGE = "package_family"
 VERIFIED_BY_NAME = "expected_process"
 VERIFIED_BY_CHILD = "child_process"
 VERIFIED_BY_INSTALL_DIR = "install_dir"
@@ -166,6 +182,16 @@ OUTCOME_RESPAWNED = "GAME_RESPAWNED"
 OUTCOME_MANUAL = "MANUAL_VERIFICATION"
 OUTCOME_STOPPED = "STOPPED_BY_USER"
 OUTCOME_LAUNCH_ERROR = "LAUNCH_ERROR"
+OUTCOME_NO_WINDOW = "NO_RESPONDING_GAME_WINDOW"
+
+#: What the morning summary groups by, for outcomes without a better reason.
+_CAUSES = {
+    OUTCOME_LAUNCH_ERROR: "Could not be started",
+    OUTCOME_IMMEDIATE_EXIT: "The game closed by itself",
+    OUTCOME_NO_DETECTION_SIGNAL: "TravelReady cannot tell which program is the game",
+    OUTCOME_NO_WINDOW: "No working game window appeared",
+    OUTCOME_MANUAL: "Check this one yourself",
+}
 
 _GENERIC_DIRS = {
     "program files", "program files (x86)", "desktop", "windows",
@@ -213,6 +239,11 @@ class TestResult:
     halt_queue: bool = False
     halt_reason: str = ""
     notes: List[str] = field(default_factory=list)
+    #: Why it needs the user, in words the summary can group by.
+    cause: str = ""
+    window_seen: bool = False
+    #: "asked", "forced", "still open" or "" when there was nothing to close.
+    close_method: str = ""
     started_at: str = field(default_factory=_now_iso)
     finished_at: str = ""
 
@@ -288,6 +319,8 @@ def can_auto_close(entry: GameEntry) -> tuple[bool, str]:
     """
     if effective_launch_method(entry) == METHOD_EXE and is_valid_executable(entry.exe_path):
         return True, "launched directly"
+    if entry.package_family_name:
+        return True, "known app package"
     if entry.process_names():
         return True, "known process name"
     if safe_install_dir(entry):
@@ -456,11 +489,11 @@ def _validation_time_for(entry: GameEntry, mode: str, smoke_duration: Optional[f
                          override: Optional[float] = None) -> float:
     if override:
         return float(override)
-    if mode == MODE_SMOKE:
-        return float(smoke_duration or SMOKE_DEFAULT_DURATION)
     if mode == MODE_QUICK:
         return float(QUICK_VALIDATION_TIME)
-    return float(entry.validation_time or DEFAULT_VALIDATION_TIME)
+    asked = (smoke_duration if mode == MODE_SMOKE else entry.validation_time) or 0
+    floor = SMOKE_DEFAULT_DURATION if entry.last_ready else FIRST_LAUNCH_SETTLE
+    return float(max(asked, floor))
 
 
 def _build_failure_hint(entry: GameEntry, result: TestResult) -> str:
@@ -513,10 +546,12 @@ class DetectionPlan:
     install_dir: str = ""
     track_launched_pid: bool = False
     is_ea: bool = False
+    package_family: str = ""
 
     @property
     def has_any_signal(self) -> bool:
-        return bool(self.process_names or self.install_dir or self.track_launched_pid)
+        return bool(self.process_names or self.install_dir or self.track_launched_pid
+                    or self.package_family)
 
 
 def build_detection_plan(entry: GameEntry) -> DetectionPlan:
@@ -534,12 +569,22 @@ def build_detection_plan(entry: GameEntry) -> DetectionPlan:
         # it produces belongs to the launcher, never to the game.
         track_launched_pid=effective_launch_method(entry) == METHOD_EXE,
         is_ea=(entry.launcher == "ea"),
+        package_family=entry.package_family_name,
     )
 
 
 def _candidate_pids(table: ProcessTable, plan: DetectionPlan, pre_existing: set,
                     launcher: Optional[ProcInfo]) -> tuple[List[int], str]:
-    """New PIDs that plausibly are the game, plus how they were identified.
+    """New PIDs from the most trusted signal that matched, and which it was."""
+    for method, pids in _signals(table, plan, pre_existing, launcher):
+        if pids:
+            return sorted(pids), method
+    return [], VERIFIED_NONE
+
+
+def _signals(table: ProcessTable, plan: DetectionPlan, pre_existing: set,
+             launcher: Optional[ProcInfo]) -> list:
+    """New PIDs that plausibly are the game, per signal, most trusted first.
 
     ``launcher`` is the process this test started. Its children, or the
     process itself, count only while it is still that process: once its PID
@@ -555,22 +600,19 @@ def _candidate_pids(table: ProcessTable, plan: DetectionPlan, pre_existing: set,
                 and not table.is_launcher_infra(p)
                 and not table.is_protected(p)]
 
+    signals = []
+    if plan.package_family:
+        signals.append((VERIFIED_BY_PACKAGE, _clean(table.pids_in_package(plan.package_family))))
     if plan.process_names:
-        hits = _clean(table.pids_by_names(plan.process_names))
-        if hits:
-            return sorted(hits), VERIFIED_BY_NAME
+        signals.append((VERIFIED_BY_NAME, _clean(table.pids_by_names(plan.process_names))))
     if launcher_alive:
-        hits = _clean(table.children(launcher_pid))
-        if hits:
-            return sorted(hits), VERIFIED_BY_CHILD
+        signals.append((VERIFIED_BY_CHILD, _clean(table.children(launcher_pid))))
     if plan.install_dir:
-        hits = _clean(table.pids_under(plan.install_dir))
-        if hits:
-            return sorted(hits), VERIFIED_BY_INSTALL_DIR
-    if plan.track_launched_pid and launcher_alive:
-        if not table.is_launcher_infra(launcher_pid):
-            return [launcher_pid], VERIFIED_BY_LAUNCHED_PID
-    return [], VERIFIED_NONE
+        signals.append((VERIFIED_BY_INSTALL_DIR, _clean(table.pids_under(plan.install_dir))))
+    if (plan.track_launched_pid and launcher_alive
+            and not table.is_launcher_infra(launcher_pid)):
+        signals.append((VERIFIED_BY_LAUNCHED_PID, [launcher_pid]))
+    return signals
 
 
 # --------------------------------------------------------------------------
@@ -671,6 +713,7 @@ def _run_test_locked(
             on_phase(phase)
 
     def log(msg: str) -> None:
+        msg = redact(msg)
         notes.append(msg)
         if on_progress:
             on_progress(msg)
@@ -683,6 +726,8 @@ def _run_test_locked(
         result.outcome = outcome
         if stage:
             result.launch_stage = stage
+        if status not in (STATUS_PASS, STATUS_STOPPED) and not result.cause:
+            result.cause = _CAUSES.get(outcome, "The game did not start")
         result.failure_hint = _build_failure_hint(entry, result)
         result.finished_at = _now_iso()
         return result
@@ -748,6 +793,8 @@ def _run_test_locked(
         pre_existing |= set(table.pids_by_names(plan.process_names))
     if plan.install_dir:
         pre_existing |= set(table.pids_under(plan.install_dir))
+    if plan.package_family:
+        pre_existing |= set(table.pids_in_package(plan.package_family))
     if pre_existing:
         log(f"Ignoring {len(pre_existing)} pre-existing process(es) so an already-running "
             f"copy is never mistaken for this launch.")
@@ -849,6 +896,11 @@ def _run_test_locked(
     # -- nothing detected --------------------------------------------------
     if game_pid is None:
         result.game_process_detected = False
+        adapter = _store_waiting(entry, table)
+        if adapter:
+            result.cause = f"Sign in to {adapter}"
+            log(f"The {adapter} window is open and no game appeared: it may want a "
+                f"sign-in, an update or an agreement.")
         if plan.is_ea and not ea_infra_seen:
             outcome = OUTCOME_LAUNCHER_NOT_STARTED
             log("EA App never appeared — the launch request did not reach EA App.")
@@ -886,18 +938,26 @@ def _run_test_locked(
                 f"'{actual_name}'. The stored expected_process is wrong.")
             result.corrected_process = actual_name
 
-    # -- validation window -------------------------------------------------
-    validate_until = clock() + vt
+    # -- settle: a window that stays up and responds ------------------------
+    window_deadline = clock() + lt
+    hard_deadline = window_deadline + 3 * vt
+    stable_since: Optional[float] = None
     respawns = 0
-    while clock() < validate_until:
+    settled = False
+    log(f"DETECTED game='{entry.name}' process='{actual_name or '?'}' "
+        f"path='{table.exe_path_of(game_pid) or 'not readable'}' "
+        f"package='{(game_ref.package if game_ref else '') or 'none'}' matched_by={verified_by}")
+    while True:
         if stopped():
-            _cleanup(entry, result, table, game_ref, launcher_ref, cleanup, log, sleep)
+            _cleanup(entry, result, table, game_ref, launcher_ref, cleanup, log, sleep,
+                     plan=plan, pre_existing=pre_existing, clock=clock,
+                     exit_timeout=exit_timeout)
             return finish(STATUS_STOPPED, OUTCOME_STOPPED)
         if not table.same_process(game_ref):
             replacement = None
             if respawns < MAX_RESPAWNS:
                 # Give the game a moment to come back before calling it dead.
-                grace_until = min(clock() + RESPAWN_GRACE, validate_until + RESPAWN_GRACE)
+                grace_until = clock() + RESPAWN_GRACE
                 while clock() <= grace_until:
                     pids, how = _candidate_pids(table, plan, pre_existing, launcher_ref)
                     live = [p for p in pids if p != game_pid]
@@ -907,42 +967,78 @@ def _run_test_locked(
                     if stopped():
                         break
                     sleep(POLL_INTERVAL)
-            if replacement is not None:
-                respawns += 1
-                game_pid, verified_by = replacement
-                game_ref = table.info(game_pid)
-                result.pid = game_pid
-                result.respawns = respawns
-                result.verified_by = verified_by
-                actual_name = table.image_name_of(game_pid)
-                log(f"Respawn detected (#{respawns}) — following new pid {game_pid} "
-                    f"('{actual_name or '?'}').")
-                validate_until = max(validate_until, clock() + vt)
-                continue
+            if replacement is None:
+                break
+            respawns += 1
+            game_pid, verified_by = replacement
+            game_ref = table.info(game_pid)
+            result.pid = game_pid
+            result.respawns = respawns
+            result.verified_by = verified_by
+            actual_name = table.image_name_of(game_pid)
+            log(f"Respawn detected (#{respawns}) — following new pid {game_pid} "
+                f"('{actual_name or '?'}').")
+            stable_since = None
+            continue
+        # The window may belong to any process of the game, not only the first.
+        pids = [p for _, found in _signals(table, plan, pre_existing, launcher_ref)
+                for p in found]
+        shown = table.windows()
+        if any(shown.get(p) is False for p in [game_pid, *pids]):
+            if not result.window_seen:
+                log("WINDOW appeared and is responding.")
+            result.window_seen = True
+            if stable_since is None:
+                stable_since = clock()
+            if clock() - stable_since >= vt:
+                settled = True
+                break
+        else:
+            stable_since = None
+            if clock() >= window_deadline:
+                break
+        if clock() >= hard_deadline:
             break
         sleep(POLL_INTERVAL)
 
     game_running = table.same_process(game_ref)
     result.child_pids = table.children(game_pid) if game_running else []
 
-    if game_running:
+    if game_running and settled:
         result.game_survived = True
-        log(f"GAME_SURVIVED — '{actual_name or game_pid}' still running after {vt:.0f}s. PASS.")
-        emit_phase("closing")
-        _cleanup(entry, result, table, game_ref, launcher_ref, cleanup, log, sleep,
-                 plan=plan, pre_existing=pre_existing, clock=clock,
-                 exit_timeout=exit_timeout)
+        log(f"STARTED — '{actual_name or game_pid}' kept a responding window for {vt:.0f}s. PASS.")
+        status, stage = STATUS_PASS, STAGE_GAME_SURVIVED
         outcome = OUTCOME_RESPAWNED if respawns else (
             OUTCOME_WRONG_PROCESS_NAME if wrong_name else OUTCOME_OK)
-        return finish(STATUS_PASS, outcome, STAGE_GAME_SURVIVED)
-
-    result.game_survived = False
-    log("Game process exited before the validation window elapsed. FAIL.")
+    elif game_running:
+        log("WINDOW " + ("did not stay up and responding." if result.window_seen
+                         else "never appeared."))
+        status, outcome, stage = STATUS_NEEDS_YOU, OUTCOME_NO_WINDOW, STAGE_GAME_FAILED
+    else:
+        log("Game process exited before it had settled. FAIL.")
+        status, outcome, stage = STATUS_FAIL, OUTCOME_IMMEDIATE_EXIT, STAGE_GAME_FAILED
     emit_phase("closing")
-    _cleanup(entry, result, table, None, launcher_ref, cleanup, log, sleep,
-             plan=plan, pre_existing=pre_existing, clock=clock,
+    _cleanup(entry, result, table, game_ref if game_running else None, launcher_ref,
+             cleanup, log, sleep, plan=plan, pre_existing=pre_existing, clock=clock,
              exit_timeout=exit_timeout)
-    return finish(STATUS_FAIL, OUTCOME_IMMEDIATE_EXIT, STAGE_GAME_FAILED)
+    return finish(status, outcome, stage)
+
+
+def _store_waiting(entry: GameEntry, table: ProcessTable) -> str:
+    """The store's name when one of its windows is on screen, else ''."""
+    from .launchers import adapter_for
+
+    adapter = adapter_for(entry.launcher)
+    shown = table.windows()
+    for name in adapter.launcher_processes:
+        if any(pid in shown for pid in table.pids_by_name(name)):
+            return adapter.display_name
+    return ""
+
+
+def redact(text: str) -> str:
+    """``text`` without the Windows account name, for logs that get sent on."""
+    return re.sub(r"(?i)([a-z]:\\users\\)[^\\'\"]+", r"\1<user>", text)
 
 
 def _reference(table: ProcessTable, pid: Optional[int],
@@ -996,6 +1092,7 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
     verdict = anticheat.assess(entry)
     log(f"Anti-cheat check ({verdict.status}): {verdict.reason}")
     ok_all = True
+    forced = False
     survivors: List[int] = []
     for ref in (game, launcher):
         if ref is None:
@@ -1008,7 +1105,9 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
             continue
         ok, lines = table.terminate_tree(ref.pid, GRACEFUL_WAIT, FORCE_WAIT,
                                          sleep=sleep, expected=ref,
-                                         assessment=verdict)
+                                         assessment=verdict, clock=clock,
+                                         repeat=CLOSE_REPEAT)
+        forced |= any("force-terminated" in line for line in lines)
         for line in lines:
             log(line)
         if not ok:
@@ -1021,6 +1120,7 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
     attempted_pids = set(owned)
     pre = pre_existing or set()
     deadline = clock() + max(0.0, exit_timeout)
+    quiet_since: Optional[float] = None
     while True:
         if getattr(table, "is_incomplete", False):
             ok_all = False
@@ -1040,7 +1140,9 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
                     log(f"Closing newly spawned matching process {p} ({table.image_name_of(p)})")
                     ok, lines = table.terminate_tree(p, GRACEFUL_WAIT, FORCE_WAIT,
                                                      sleep=sleep, expected=owned[p],
-                                                     assessment=verdict)
+                                                     assessment=verdict, clock=clock,
+                                                     repeat=CLOSE_REPEAT)
+                    forced |= any("force-terminated" in line for line in lines)
                     for line in lines:
                         log(line)
                     if not ok:
@@ -1050,8 +1152,14 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
                 if table.same_process(owned.get(p)) and p not in still_alive:
                     still_alive.append(p)
         if not still_alive:
-            break
-        if clock() >= deadline:
+            # Late-starting processes get a moment to show up.
+            if quiet_since is None:
+                quiet_since = clock()
+            if clock() - quiet_since >= CONFIRM_QUIET:
+                break
+        else:
+            quiet_since = None
+        if still_alive and clock() >= deadline:
             ok_all = False
             for p in still_alive:
                 if p not in survivors:
@@ -1059,31 +1167,20 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
             break
         sleep(POLL_INTERVAL)
 
-    # If a shell/URI/shortcut launch never yielded a trackable game PID, we cannot
-    # guarantee an asynchronous Gaming Services / AppsFolder launch isn't still starting.
-    if (
-        game is None
-        and result.launch_method in (METHOD_URI, METHOD_SHELL, METHOD_SHORTCUT)
-        and result.status != STATUS_STOPPED
-    ):
-        result.halt_queue = True
-        if not result.halt_reason:
-            result.halt_reason = (
-                f"'{result.name}' was handed off to Windows/shell with no "
-                f"confirmed game PID; halting queue to prevent overlapping launches."
-            )
-
-    if not ok_all or survivors:
-        result.halt_queue = True
-        if not result.halt_reason:
-            result.halt_reason = (
-                f"'{result.name}' left surviving process(es) {survivors}; "
-                f"halting queue rather than launching the next game. "
-                f"Close it yourself, then continue."
-            )
-
+    if not ok_all and survivors and not result.halt_reason:
+        result.halt_reason = (f"'{result.name}' is still open. Close it yourself; "
+                              f"nothing else is started until it is gone.")
     result.cleanup_ok = ok_all
     result.survivors = survivors
+    # Judged by the process table, not by what was asked for.
+    if survivors or any(table.same_process(r) for r in owned.values()):
+        result.close_method = "still open"
+        log(f"CLOSE: still open {sorted(survivors)}")
+    elif owned:
+        result.close_method = "forced" if forced else "asked"
+        log(f"CLOSE: closed ({'forced' if forced else 'no force needed'})")
+    # What the run loop keeps an eye on before and after later games.
+    result.watch = (result.name, plan, pre, list(owned.values()))
 
 
 @dataclass
@@ -1098,6 +1195,56 @@ class SequentialQueueState:
     completed: List[tuple[GameEntry, TestResult]] = field(default_factory=list)
     halted_reason: str = ""
     stopped: bool = False
+
+
+def safest_first(entries: Sequence[GameEntry]) -> List[GameEntry]:
+    """Games known to close cleanly, then other clear ones, then the rest.
+
+    A game that will not close then holds up only the few after it. The first
+    clear game of each store goes in front, so that a sign-in or update window
+    shows while the user is still there.
+    """
+    def rank(entry):
+        if anticheat.assess(entry).protected:
+            return 2
+        return 0 if entry.last_close == "asked" else 1
+
+    ranked = sorted(((rank(e), i, e) for i, e in enumerate(entries)), key=lambda x: x[:2])
+    stores, first, rest = set(), [], []
+    for level, _, entry in ranked:
+        if level < 2 and entry.launcher not in stores:
+            stores.add(entry.launcher)
+            first.append(entry)
+        else:
+            rest.append(entry)
+    return first + rest
+
+
+def one_per_store(entries: Sequence[GameEntry]) -> List[GameEntry]:
+    """One game from each store, a clear one where the store has one."""
+    chosen: dict = {}
+    for entry in safest_first(entries):
+        chosen.setdefault(entry.launcher, entry)
+    return safest_first(list(chosen.values()))
+
+
+def record(entry: GameEntry, result: TestResult) -> None:
+    """Keep what a launch check learned on the library entry."""
+    entry.last_result = result.status
+    if result.status == STATUS_PASS:
+        entry.last_ready = result.finished_at
+    if result.corrected_process and not entry.expected_process:
+        entry.expected_process = result.corrected_process
+    if result.close_method in ("asked", "forced", "still open"):
+        entry.last_close = result.close_method
+
+
+def _append_log(lines: Sequence[str]) -> None:
+    try:
+        with open(data_file("launch.log"), "a", encoding="utf-8") as fh:
+            fh.writelines(f"{_now_iso()} {line}\n" for line in lines)
+    except OSError:
+        pass                                  # a full disk must not end the run
 
 
 def run_sequential_queue(
@@ -1118,101 +1265,193 @@ def run_sequential_queue(
     on_progress: Optional[Callable[[str], None]] = None,
     on_queue_update: Optional[Callable[[SequentialQueueState], None]] = None,
     on_result: Optional[Callable[[GameEntry, TestResult], None]] = None,
+    on_start: Optional[Callable[[GameEntry], None]] = None,
+    on_skip: Optional[Callable[[GameEntry, str], None]] = None,
+    runner: Optional[Callable[[GameEntry], Optional[TestResult]]] = None,
+    wait_for: Sequence[GameEntry] = (),
 ) -> SequentialQueueState:
-    """Run ``entries`` strictly one-at-a-time with exit & ownership gates.
+    """Run ``entries`` one at a time, safest first. Every launch check uses this.
 
-    Halts immediately if:
-    - ``stop_event`` is set,
-    - ``table.is_incomplete`` is True,
-    - a previous session is still active, or
-    - ``result.halt_queue`` / ``not result.cleanup_ok`` / ``result.survivors``.
+    The next game is never started while an earlier one is running: a game
+    that will not close is named and asked again until it is gone. ``wait_for``
+    are games a crashed run may have left open; they are only waited for.
+
+    Halts if ``stop_event`` is set, the process table is incomplete, another
+    session is active, or there is no internet for :data:`INTERNET_WAIT`.
     """
-    queue = list(entries)
-    state = SequentialQueueState(
-        total=len(queue),
-        pending=[e.name for e in queue],
-    )
+    queue = safest_first(entries) if len(entries) > 1 else list(entries)
+    # Several games in a row cannot work if they are left open.
+    cleanup = cleanup or len(queue) > 1
+    table = table or default_table()
+    state = SequentialQueueState(total=len(queue), pending=[e.name for e in queue])
+    watches = [(e.name, build_detection_plan(e), set(), [], False) for e in wait_for]
+    sign_in: dict = {}                        # launcher -> stops in a row
+    blocked: dict = {}                        # launcher -> why the rest are skipped
 
     def notify() -> None:
         if on_queue_update:
             on_queue_update(state)
 
-    for idx, entry in enumerate(queue, 1):
-        if stop_event is not None and stop_event.is_set():
-            state.phase = "stopped"
-            state.stopped = True
-            state.halted_reason = "Stopped by user."
-            notify()
-            break
+    def say(message: str) -> None:
+        if on_progress:
+            on_progress(message)
 
-        if table is not None and getattr(table, "is_incomplete", False):
-            state.phase = "halted"
-            state.halted_reason = (
-                "Process enumeration is incomplete; cannot safely start next game."
-            )
-            notify()
-            break
+    def stopped() -> bool:
+        return bool(stop_event is not None and stop_event.is_set())
 
-        if active_session_id() is not None:
-            state.phase = "halted"
-            state.halted_reason = (
-                f"Previous test session ({active_session_id()}) is still active."
-            )
-            notify()
-            break
+    def halt(reason: str) -> None:
+        state.phase = "halted"
+        state.halted_reason = reason
+        _append_log([reason])
 
-        state.current_index = idx
-        state.current_name = entry.name
-        state.pending = [e.name for e in queue[idx:]]
-        state.phase = "launching"
-        notify()
+    def left_open() -> list:
+        found = []
+        for name, plan, pre, refs, ask in watches:
+            live = {r.pid: r for r in refs if table.same_process(r)}
+            if plan is not None:
+                for pid in _candidate_pids(table, plan, pre, None)[0]:
+                    live.setdefault(pid, table.info(pid))
+            found += [(name, ref, ask) for ref in live.values()]
+        return found
 
-        def _phase_cb(p: str) -> None:
+    def wait_until_closed() -> bool:
+        next_message = clock()
+        while watches:
+            table.invalidate()
+            still = left_open()
+            if not still:
+                return True
+            if stopped() or table.is_incomplete:
+                return False
+            if clock() >= next_message:
+                next_message = clock() + STILL_OPEN_REPEAT
+                for name in dict.fromkeys(n for n, _, _ in still):
+                    message = (f"'{name}' is still open. Close it yourself; the run "
+                               f"carries on by itself.")
+                    say(message)
+                    _append_log([message])
+                state.phase = "closing"
+                state.current_name = still[0][0]
+                notify()
+                for _, ref, ask in still:     # ask only; never force here
+                    if ask and table.same_process(ref):
+                        table.terminate(ref.pid)
+            sleep(POLL_INTERVAL)
+        return True
+
+    def online() -> bool:
+        if environment.internet_ok():
+            return True
+        say("No internet. Waiting up to 15 minutes for it to come back.")
+        deadline = clock() + INTERNET_WAIT
+        while clock() < deadline and not stopped():
+            sleep(INTERNET_RETRY)
+            if environment.internet_ok():
+                return True
+        return False
+
+    def run_one(entry: GameEntry) -> Optional[TestResult]:
+        if runner is not None:
+            return runner(entry)
+
+        def phase(p: str) -> None:
             state.phase = p
             notify()
 
-        result = run_test(
-            entry,
-            mode=mode,
-            stop_event=stop_event,
-            on_progress=on_progress,
-            on_phase=_phase_cb,
-            manual_confirm=manual_confirm,
-            cleanup=cleanup,
-            smoke_duration=smoke_duration,
-            launch_timeout=launch_timeout,
-            validation_time=validation_time,
-            exit_timeout=exit_timeout,
-            table=table,
-            clock=clock,
-            sleep=sleep,
-            starter=starter,
+        return run_test(
+            entry, mode=mode, stop_event=stop_event, on_progress=on_progress,
+            on_phase=phase, manual_confirm=manual_confirm, cleanup=cleanup,
+            smoke_duration=smoke_duration, launch_timeout=launch_timeout,
+            validation_time=validation_time, exit_timeout=exit_timeout,
+            table=table, clock=clock, sleep=sleep, starter=starter,
         )
-        state.completed.append((entry, result))
-        if on_result:
-            on_result(entry, result)
 
-        if stop_event is not None and stop_event.is_set():
-            state.phase = "stopped"
-            state.stopped = True
-            state.halted_reason = "Stopped by user."
+    def run_all() -> None:
+        started_at, index, drops = clock(), 0, 0
+        while index < len(queue):
+            entry = queue[index]
+            if stopped():
+                return
+            if table.is_incomplete:
+                halt("Process enumeration is incomplete; cannot safely start next game.")
+                return
+            if active_session_id() is not None:
+                halt(f"Previous test session ({active_session_id()}) is still active.")
+                return
+            if not wait_until_closed():
+                if not stopped():
+                    halt("Process enumeration is incomplete; cannot safely start next game.")
+                return
+            if entry.launcher in blocked:
+                if on_skip:
+                    on_skip(entry, blocked[entry.launcher])
+                say(f"Skipping '{entry.name}': {blocked[entry.launcher]}.")
+                index += 1
+                continue
+
+            state.current_index, state.current_name = index + 1, entry.name
+            state.pending = [e.name for e in queue[index + 1:]]
+            state.phase = "launching"
             notify()
-            break
+            if not online():
+                if not stopped():
+                    halt("No internet for 15 minutes, so the run stopped. "
+                         "Nothing was recorded as started without it.")
+                return
+            if on_start:
+                on_start(entry)
+            result = run_one(entry)
+            watch = getattr(result, "watch", None)
+            if watch:
+                watches.append((*watch, True))
+            _append_log(getattr(result, "notes", None) or [])
+            # A launch that lost the internet proves nothing: run it again.
+            if result is not None and not stopped() and not environment.internet_ok():
+                drops += 1
+                if drops <= 3:
+                    say(f"The internet dropped while '{entry.name}' was starting.")
+                    if online():
+                        continue
+                    if not stopped():
+                        halt("The internet was lost and did not come back in 15 minutes. "
+                             f"'{entry.name}' was not recorded.")
+                    return
+                result.status, result.cause = STATUS_NEEDS_YOU, "The internet kept dropping"
+            drops = 0
+            state.completed.append((entry, result))
+            if on_result:
+                on_result(entry, result)
+            index += 1
 
-        if result.halt_queue or not result.cleanup_ok or result.survivors:
-            state.phase = "halted"
-            state.halted_reason = (
-                result.halt_reason
-                or f"'{entry.name}' did not clean up safely; halting queue."
-            )
-            notify()
-            break
+            if result is not None:
+                waiting = result.cause.startswith("Sign in to")
+                sign_in[entry.launcher] = sign_in.get(entry.launcher, 0) + 1 if waiting else 0
+                if sign_in[entry.launcher] >= 2:
+                    blocked[entry.launcher] = result.cause
+                if stopped():
+                    return
+                # Without a watch there is nothing to wait on: stop instead.
+                if result.halt_queue or (watch is None and
+                                         (result.survivors or not result.cleanup_ok)):
+                    halt(result.halt_reason
+                         or f"'{entry.name}' did not clean up safely; halting queue.")
+                    return
+            wait_until_closed()
+            if index < len(queue):
+                minutes = (clock() - started_at) / index * (len(queue) - index) / 60
+                say(f"About {max(1, round(minutes))} min left.")
 
-    if state.phase not in ("stopped", "halted"):
-        state.phase = "completed"
-        state.current_name = ""
-        state.pending = []
-        notify()
+    environment.keep_awake(True)
+    try:
+        run_all()
+    finally:
+        environment.keep_awake(False)
+    if stopped() and state.phase != "halted":
+        state.phase, state.stopped = "stopped", True
+        state.halted_reason = "Stopped by user."
+    elif state.phase != "halted":
+        state.phase, state.current_name, state.pending = "completed", "", []
+    notify()
     return state
 
 

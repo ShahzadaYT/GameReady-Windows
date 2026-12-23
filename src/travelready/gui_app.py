@@ -597,6 +597,7 @@ class TravelReadyGUI:
             on_open_source=lambda url: webbrowser.open(url),
             on_toggle_travel_game=self._on_toggle_travel_game,
             on_export_report=self._show_trip_report,
+            on_try_stores=self._on_try_stores,
             on_save_sources=self._on_save_sources,
             on_clear_cache=self._on_clear_discovery_cache,
             on_restore_backup=self._on_restore_backup_by_id,
@@ -768,7 +769,7 @@ class TravelReadyGUI:
                                           style="Slim.TButton",
                                           command=self._toggle_inspection_tray)
         self.tray_toggle_btn.pack(side="right", padx=2)
-        self.quick_smoke_btn = ttk.Button(right_bottom, text="▶ Smoke Test (15s)",
+        self.quick_smoke_btn = ttk.Button(right_bottom, text="▶ Start check",
                                           style="Slim.TButton",
                                           command=self._on_test_selected)
         self.quick_smoke_btn.pack(side="right", padx=2)
@@ -1626,6 +1627,13 @@ class TravelReadyGUI:
         if saved and saved.resumable:
             self._log(f"An interrupted preparation run is saved: "
                       f"{saved.completed} of {saved.total} done. Press Resume.")
+            self.root.after(800, lambda: self._offer_resume(saved))
+
+    def _offer_resume(self, saved) -> None:
+        if messagebox.askyesno(
+                "Continue?", f"A preparation run stopped at {saved.completed} of "
+                             f"{saved.total} games. Continue it now?"):
+            self._on_resume_travel()
 
     # -- not counted as games ------------------------------------------------
 
@@ -2255,6 +2263,11 @@ class TravelReadyGUI:
             done.wait(timeout=300)
             return bool(answer and answer[0])
 
+        def progress(message: str) -> None:
+            self.ui_queue.put(("log", message))
+            if "still open" in message:
+                self.ui_queue.put(("status", message))
+
         def on_queue_update(qstate: lt.SequentialQueueState) -> None:
             self.root.after(0, lambda s=qstate: self._update_queue_window(s))
             if qstate.current_name:
@@ -2273,7 +2286,7 @@ class TravelReadyGUI:
                     stop_event=self.cancel_event,
                     smoke_duration=self.settings.smoke_duration,
                     manual_confirm=confirm,
-                    on_progress=lambda m: self.ui_queue.put(("log", m)),
+                    on_progress=progress,
                     on_queue_update=on_queue_update,
                     on_result=lambda e, r: self.ui_queue.put(("tested", (e, r))),
                 )
@@ -2353,7 +2366,7 @@ class TravelReadyGUI:
         lines = ["Completed:"]
         if qstate.completed:
             for e, r in qstate.completed:
-                lines.append(f"  [{r.status}] {e.name} ({r.outcome or 'done'})")
+                lines.append(f"  [{r.status}] {e.name} ({r.cause or r.outcome or 'done'})")
         else:
             lines.append("  (none yet)")
         lines.append("")
@@ -2367,11 +2380,9 @@ class TravelReadyGUI:
 
     def _on_tested(self, payload) -> None:
         entry, result = payload
-        entry.last_result = result.status
-        if result.status == lt.STATUS_PASS:
-            entry.last_ready = result.finished_at
-        if result.corrected_process and not entry.expected_process:
-            entry.expected_process = result.corrected_process
+        learned = result.corrected_process and not entry.expected_process
+        lt.record(entry, result)
+        if learned:
             self._log(f"Learned the real process name for {entry.name}: "
                       f"{result.corrected_process}")
         history.append_results([result], data_file("history.json"))
@@ -2389,8 +2400,26 @@ class TravelReadyGUI:
             return
         self._run_tests(entries, lt.MODE_STANDARD, self.settings.cleanup_after_test)
 
-    def _on_prepare_travel(self, resume: bool = False) -> None:
-        identities = self._selected_identities() or self._visible_identities()
+    def _on_try_stores(self) -> None:
+        """Start one game from each store: sign-in windows show up early."""
+        entries = lt.one_per_store(
+            [i.best_installation().entry for i in self.identities
+             if i.best_installation()])
+        if not entries:
+            messagebox.showinfo("Nothing to check", "Scan for games first.")
+            return
+        if messagebox.askyesno(
+                "Try one game per store",
+                "TravelReady will start and then close:\n\n"
+                + _preview_list([f"{e.name} ({e.launcher})" for e in entries])
+                + "\n\nContinue?"):
+            self._run_tests(entries, lt.MODE_SMOKE, True)
+
+    def _on_prepare_travel(self, resume: bool = False, retry: Sequence[str] = ()) -> None:
+        # A resumed run covers its own games, whichever tab is showing.
+        identities = (self.identities if resume
+                      else [i for i in self.identities if i.key in retry] if retry
+                      else self._selected_identities() or self._visible_identities())
         if not identities:
             messagebox.showinfo("Nothing to prepare", "No games in this tab.")
             return
@@ -2435,13 +2464,27 @@ class TravelReadyGUI:
                 self._set_status("Preparation cancelled before it started.")
                 return
 
+        if options.launch:
+            blockers, warnings = prepare_run.preflight()
+            if blockers:
+                messagebox.showwarning("Not ready to start", "\n\n".join(blockers))
+                return
+            if not messagebox.askyesno("Before you walk away",
+                                       "\n\n".join(warnings) + "\n\nStart now?"):
+                self._set_status("Preparation cancelled before it started.")
+                return
+
         def work() -> None:
             try:
                 run = prepare_run.run_preparation(
                     identities, options, env=self.environment,
                     resolver=self.resolver,
-                    on_progress=lambda m: self.ui_queue.put(("log", m)),
-                    stop_event=self.cancel_event)
+                    # Also on the status bar, so a game left open is named there.
+                    on_progress=lambda m: (self.ui_queue.put(("log", m)),
+                                           self.ui_queue.put(("status", m.strip()))),
+                    stop_event=self.cancel_event,
+                    # Saved after every game, so a crash loses nothing.
+                    on_game=lambda _e: self.root.after(0, self._save_library))
                 self.ui_queue.put(("prepared", run))
             except Exception as exc:
                 self.ui_queue.put(("log", f"Preparation failed: {exc}"))
@@ -2467,6 +2510,10 @@ class TravelReadyGUI:
                          if run.status == prepare_run.STATUS_COMPLETE
                          else "Preparation interrupted — press Resume.")
         self._show_text_window("Travel preparation", text)
+        if run.causes and messagebox.askyesno(
+                "Retry", f"{len(run.causes)} game(s) need you. Sort out what the "
+                         f"report says first.\n\nRetry just those now?"):
+            self._on_prepare_travel(retry=list(run.causes))
 
     # -- settings optimiser ---    # -- settings optimiser ------------------------------------------------
 
@@ -3349,7 +3396,7 @@ class TravelReadyGUI:
             )
         has_resumable = False
         try:
-            has_resumable = prepare_run.load_latest() is not None
+            has_resumable = getattr(prepare_run.load_run(), "resumable", False)
         except Exception:
             pass
         guidance = [

@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
+from . import environment, history
 from .apppaths import data_file
 from .identity import GameIdentity, build_identities
 from .library import GameEntry
@@ -36,6 +37,7 @@ from .preparation import (
     ACTION_REQUIRED, PASS, READY, READY_WITH_WARNINGS, PreparationReport,
     assess, summarise, summarise_by_launcher,
 )
+from .launch_tester import STATUS_STOPPED, TestResult, record, run_sequential_queue
 from .textnorm import atomic_write
 
 RUN_FILE = "prepare_run.json"
@@ -63,6 +65,10 @@ class PrepareRun:
     skipped: Dict[str, str] = field(default_factory=dict)
     stop_reason: str = ""
     version: int = RUN_VERSION
+    #: The game being started, so a resume after a crash can wait for it.
+    current: str = ""
+    #: Game key -> why it needs the user.
+    causes: Dict[str, str] = field(default_factory=dict)
 
     # -- progress ----------------------------------------------------------
 
@@ -93,7 +99,8 @@ class PrepareRun:
             "started_at": self.started_at, "updated_at": self.updated_at,
             "finished_at": self.finished_at, "stop_reason": self.stop_reason,
             "planned": list(self.planned), "done": self.done,
-            "skipped": self.skipped,
+            "skipped": self.skipped, "current": self.current,
+            "causes": self.causes,
         }
 
     @classmethod
@@ -111,6 +118,8 @@ class PrepareRun:
             skipped={str(k): str(v) for k, v in (data.get("skipped") or {}).items()},
             stop_reason=str(data.get("stop_reason", "")),
             version=int(data.get("version", 0) or 0),
+            current=str(data.get("current", "")),
+            causes={str(k): str(v) for k, v in (data.get("causes") or {}).items()},
         )
 
     def save(self, path: Optional[Path] = None) -> None:
@@ -197,7 +206,11 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
                     on_progress: Optional[Callable[[str], None]] = None,
                     stop_event=None,
                     run_path: Optional[Path] = None,
-                    save: bool = True) -> PrepareRun:
+                    save: bool = True,
+                    on_game: Optional[Callable] = None,
+                    table=None, clock: Optional[Callable] = None,
+                    sleep: Optional[Callable] = None,
+                    starter: Optional[Callable] = None) -> PrepareRun:
     """Prepare every game, recording each outcome as it completes.
 
     ``launcher`` is injected so the orchestration can be tested without
@@ -220,77 +233,134 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
     if save:
         run.save(run_path)
 
-    launcher = launcher or _launch_and_verify
-    remaining = run.remaining
-    for index, key in enumerate(remaining, 1):
+    targets: Dict[int, GameIdentity] = {}     # id(entry) -> its game
+    entries: List[GameEntry] = []
+    for key in run.remaining:
         identity = by_key.get(key)
-        if identity is None:
+        installation = identity.best_installation() if identity else None
+        if installation is None:
             run.skipped[key] = "no longer in the library"
             continue
-        if stop_event is not None and stop_event.is_set():
-            run.status = STATUS_INTERRUPTED
-            run.stop_reason = "stopped by the user"
-            note("Stopped. Run 'travelready prepare --resume' to continue.")
-            if save:
-                run.save(run_path)
-            return run
+        targets[id(installation.entry)] = identity
+        entries.append(installation.entry)
 
-        note(f"[{run.completed + 1}/{run.total}] {identity.canonical_title}")
-        try:
-            launch_res = None
-            if options.launch:
-                launch_res = launcher(identity, options, note, stop_event)
-            report = assess(identity, env=env, resolver=resolver)
-        except Exception as exc:                      # one game must not kill a run
-            launch_res = None
-            report = assess(identity, env=env, resolver=resolver)
-            report.actions.append(f"Preparation raised an error: {exc}")
-            note(f"    error: {exc}")
-        run.done[key] = report.to_dict()
+    def finished(entry: GameEntry, result) -> None:
+        # Stopped half way is not checked: leave it for the resume.
+        if getattr(result, "status", "") == STATUS_STOPPED:
+            return
+        # Recorded here, after the run loop has confirmed the internet stayed up.
+        if isinstance(result, TestResult):
+            record(entry, result)
+            history.append_results([result], data_file("history.json"))
+        identity = targets[id(entry)]
+        report = assess(identity, env=env, resolver=resolver)
+        error = errors.pop(identity.key, "")
+        if error:
+            report.actions.append(f"Preparation raised an error: {error}")
+        run.done[identity.key] = report.to_dict()
+        cause = getattr(result, "cause", "") if result is not None else ""
+        if error:
+            run.causes[identity.key] = "TravelReady hit an error"
+        elif cause:
+            run.causes[identity.key] = cause
+        else:
+            run.causes.pop(identity.key, None)
+        run.current = ""
         if save:
             run.save(run_path)
-        if launch_res is not None and (
-            getattr(launch_res, "halt_queue", False)
-            or not getattr(launch_res, "cleanup_ok", True)
-            or getattr(launch_res, "survivors", None)
-        ):
-            reason = getattr(launch_res, "halt_reason", "") or "previous game did not exit safely"
-            run.status = STATUS_INTERRUPTED
-            run.stop_reason = reason
-            note(f"Halted preparation safely: {reason}")
-            if save:
-                run.save(run_path)
-            return run
+        if on_game:
+            on_game(entry)
 
-    run.status = STATUS_COMPLETE
-    run.finished_at = _now()
+    def starting(entry: GameEntry) -> None:
+        identity = targets[id(entry)]
+        run.current = identity.key
+        note(f"[{run.completed + 1}/{run.total}] {identity.canonical_title}")
+        if save:
+            run.save(run_path)
+
+    def skipped(entry: GameEntry, why: str) -> None:
+        key = targets[id(entry)].key
+        run.skipped[key] = run.causes[key] = why
+        if save:
+            run.save(run_path)
+
+    errors: Dict[str, str] = {}
+    halted = ""
+    if not options.launch:
+        for entry in entries:
+            if stop_event is not None and stop_event.is_set():
+                break
+            starting(entry)
+            finished(entry, None)
+    else:
+        launch = launcher or _launch_and_verify
+        extra = {} if launcher else {
+            k: v for k, v in (("table", table), ("clock", clock),
+                              ("sleep", sleep), ("starter", starter)) if v}
+
+        def run_game(entry: GameEntry):
+            identity = targets[id(entry)]
+            try:
+                return launch(identity, options, note, stop_event, **extra)
+            except Exception as exc:              # one game must not kill a run
+                errors[identity.key] = str(exc)
+                note(f"    error: {exc}")
+                return None
+
+        left = by_key.get(run.current)
+        left = left.best_installation() if left else None
+        engine = {k: v for k, v in (("clock", clock), ("sleep", sleep)) if v}
+        state = run_sequential_queue(
+            entries, runner=run_game, on_result=finished, on_start=starting,
+            on_skip=skipped, on_progress=note, stop_event=stop_event, table=table,
+            wait_for=[left.entry] if left else [], **engine)
+        if state.phase == "halted":
+            halted = state.halted_reason
+
+    if stop_event is not None and stop_event.is_set():
+        run.status = STATUS_INTERRUPTED
+        run.stop_reason = "stopped by the user"
+        note("Stopped. Run 'travelready prepare --resume' to continue.")
+    elif halted:
+        run.status = STATUS_INTERRUPTED
+        run.stop_reason = halted
+        note(f"Halted preparation safely: {halted}")
+    else:
+        run.status = STATUS_COMPLETE
+        run.finished_at = _now()
     if save:
         run.save(run_path)
     return run
 
 
+def preflight() -> tuple:
+    """``(blockers, warnings)`` to show while the user is still there."""
+    blockers: List[str] = []
+    warnings: List[str] = []
+    if not environment.internet_ok():
+        blockers.append("There is no working internet connection.")
+    if environment.on_charger() is False:
+        warnings.append("Connect the charger: a long run will drain the battery.")
+    if environment.restart_waiting():
+        warnings.append("Windows is waiting to restart. Restart first, so it "
+                        "does not happen during the run.")
+    warnings.append("Xbox games: turn on Xbox app > Settings > App > Offline "
+                    "permissions before the run.")
+    return blockers, warnings
+
+
 def _launch_and_verify(identity: GameIdentity, options: PrepareOptions,
-                       note: Callable[[str], None], stop_event):
-    """Launch the best installation and record the result on its entry."""
-    from . import history
-    from .apppaths import data_file as _data_file
-    from .launch_tester import MODE_SMOKE, STATUS_PASS, run_test
+                       note: Callable[[str], None], stop_event, **engine):
+    """Launch and verify the best installation."""
+    from .launch_tester import MODE_SMOKE, run_test
 
     installation = identity.best_installation()
     if installation is None:
         return None
     entry = installation.entry
-    result = run_test(entry, mode=MODE_SMOKE, stop_event=stop_event,
-                      on_progress=note, cleanup=options.cleanup,
-                      smoke_duration=options.smoke_duration)
-    entry.last_result = result.status
-    if result.status == STATUS_PASS:
-        entry.last_ready = result.finished_at
-    if result.corrected_process and not entry.expected_process:
-        entry.expected_process = result.corrected_process
-        note(f"    learned the real process name: {result.corrected_process}")
-    history.append_results([result], _data_file("history.json"))
-    return result
+    return run_test(entry, mode=MODE_SMOKE, stop_event=stop_event,
+                    on_progress=note, cleanup=options.cleanup or options.launch,
+                    smoke_duration=options.smoke_duration, **engine)
 
 
 # --------------------------------------------------------------------------
@@ -308,6 +378,15 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity],
     lines.append(f"Games checked: {len(reports)}")
     if run.skipped:
         lines.append(f"Skipped:       {len(run.skipped)}")
+    groups: Dict[str, List[str]] = {}
+    names = {i.key: i.canonical_title for i in identities}
+    for key, cause in run.causes.items():
+        groups.setdefault(cause, []).append(names.get(key, key))
+    if groups:
+        lines += ["", "Needs you:"]
+        for cause, games in sorted(groups.items()):
+            lines.append(f"  {cause}: {len(games)} game{'s' if len(games) != 1 else ''}")
+            lines += [f"    {name}" for name in sorted(games, key=str.lower)]
     lines.append("")
     for verdict in ("READY", "READY_WITH_WARNINGS", "ACTION_REQUIRED",
                     "NOT_READY", "UNSUPPORTED", "UNKNOWN"):

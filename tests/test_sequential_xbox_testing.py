@@ -139,8 +139,8 @@ def test_delayed_asynchronous_gaming_services_launch():
     assert not table.alive(3010)
 
 
-def test_launcher_only_shell_handoff_halts_queue():
-    """Shell/AppsFolder launch with no detected game PID halts queue before next game."""
+def test_launcher_only_shell_handoff_is_recorded_and_the_run_goes_on():
+    """A shell launch that shows no process fails that game, not the whole run (E5)."""
     clock = _SimClock(step=2.0)
     table = FakeProcessTable([])
     games = [
@@ -158,15 +158,13 @@ def test_launcher_only_shell_handoff_halts_queue():
         exit_timeout=2.0, table=table, clock=clock.now, sleep=clock.sleep,
         starter=starter,
     )
-    assert launched == ["Game A"]
-    assert state.phase == "halted"
-    assert "no confirmed game PID" in state.halted_reason or "halting" in state.halted_reason.lower()
-    assert len(state.completed) == 1
-    assert state.pending == ["Game B"]
+    assert launched == ["Game A", "Game B"]
+    assert state.phase == "completed"
+    assert [r.status for _, r in state.completed] == [lt.STATUS_TIMEOUT] * 2
 
 
-def test_surviving_process_after_cleanup_halts_queue():
-    """If game process refuses to exit, queue halts and never starts next game."""
+def test_nothing_starts_while_a_surviving_process_is_open():
+    """If a game refuses to exit, the run waits; it never starts the next one."""
     clock = _SimClock(step=1.0)
     table = FakeProcessTable([])
     games = [
@@ -185,13 +183,16 @@ def test_surviving_process_after_cleanup_halts_queue():
 
     table._kill = lambda _pid, _force: False  # type: ignore[method-assign]
 
+    stop = threading.Event()
     state = lt.run_sequential_queue(
         games, cleanup=True, launch_timeout=5.0, validation_time=1.0,
         exit_timeout=2.0, table=table, clock=clock.now, sleep=clock.sleep,
-        starter=starter,
+        starter=starter, stop_event=stop,
+        on_progress=lambda m: "still open" in m and stop.set(),
     )
     assert launched == ["Stubborn Game"]
-    assert state.phase == "halted"
+    assert state.phase == "stopped"
+    assert table.alive(4001)
     assert state.completed[0][1].cleanup_ok is False
     assert 4001 in state.completed[0][1].survivors
     assert state.pending == ["Next Game"]

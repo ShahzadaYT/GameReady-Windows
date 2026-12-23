@@ -43,7 +43,7 @@ knows about.
 | Config files | Never written. `apply_plan` refuses, so no screen can bypass it. Change settings in the game's own menu. |
 | Undo | Still restores a backup of your original file. |
 | Lossless Scaling | Not suggested. |
-| Closing | Asked to close normally, never forced. If it stays open the queue halts and you close it. |
+| Closing | Asked to close normally, several times, never forced. If it stays open the run names it, starts nothing else, and carries on by itself once you close it. |
 
 For every game: no injection, no DLL swaps, no memory reading, no launch-argument
 changes and no elevation.

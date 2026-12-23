@@ -275,7 +275,7 @@ class LibraryView(tk.Frame):
         self.optimise_btn.pack(fill="x", pady=(0, 8))
         self.test_btn = make_button(
             inspector,
-            "▶  Run smoke test (15 s)",
+            "▶  Check it starts",
             lambda: self._selected_key and self._on_test_game(self._selected_key),
             variant="secondary",
         )

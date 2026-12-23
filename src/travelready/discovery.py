@@ -40,6 +40,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path, PureWindowsPath
+from xml.etree import ElementTree
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .library import GameEntry, identity_key, normalize_launcher
@@ -630,13 +631,69 @@ def make_xbox_entry(name: str, app_id: str, expected_process: str = "",
     )
 
 
-def scan_xbox_games_folder(root: str = r"C:\XboxGames", *, lister=None) -> Dict[str, dict]:
+XBOX_ROOT = r"C:\XboxGames"
+
+
+def game_config_executables(folder: str) -> List[str]:
+    """Program names listed in ``folder``'s ``MicrosoftGame.config``.
+
+    This is the game itself. The package manifest often names
+    ``GameLaunchHelper.exe``, Microsoft's starter, instead.
+    """
+    try:
+        root = ElementTree.parse(Path(folder) / "MicrosoftGame.config").getroot()
+    except (OSError, ElementTree.ParseError):
+        return []
+    names = [leaf(node.get("Name", "")) for node in root.iter("Executable")]
+    return list(dict.fromkeys(n for n in names if n.lower().endswith(".exe")
+                              and n.lower() != "gamelaunchhelper.exe"))
+
+
+def repair_xbox_entry(entry: GameEntry, root: str = "") -> bool:
+    """Give a saved Xbox entry the game's real program name. True if changed."""
+    if entry.launcher != "xbox":
+        return False
+    helper = "gamelaunchhelper.exe"
+    stale = (leaf(entry.expected_process).lower() == helper
+             or any(leaf(n).lower() == helper for n in entry.alt_processes))
+    if entry.expected_process and not stale:
+        return False
+    folder, names = "", []
+    if entry.install_dir:
+        for parent in (Path(entry.install_dir), *Path(entry.install_dir).parents[:4]):
+            names = game_config_executables(str(parent))
+            if names:
+                folder = str(parent)
+                break
+    if not names:
+        try:
+            children = list(Path(root or XBOX_ROOT).iterdir())
+        except OSError:
+            children = []
+        for child in children:
+            if identity_key(child.name) == identity_key(entry.name):
+                folder = str(child / "Content")
+                names = game_config_executables(folder)
+                break
+    if not names and not stale:
+        return False
+    entry.expected_process = names[0] if names else ""
+    entry.alt_processes = list(dict.fromkeys(
+        [n for n in entry.alt_processes if leaf(n).lower() != helper] + names[1:]))
+    if names:
+        entry.install_dir = entry.install_dir or folder
+        entry.verification, entry.mode = "auto", "standard"
+    return True
+
+
+def scan_xbox_games_folder(root: str = "", *, lister=None) -> Dict[str, dict]:
     """Map identity key -> ``{name, install_dir, exe_path}`` for ``C:\\XboxGames``.
 
     This folder is ordinary readable filesystem, not the protected
     ``WindowsApps`` store. Supplying the executable from here is what lets an
     Xbox game be launched via ``shell:AppsFolder`` *and* verified by process.
     """
+    root = root or XBOX_ROOT
     found: Dict[str, dict] = {}
     if lister is not None:
         rows = list(lister(root))
@@ -654,13 +711,15 @@ def scan_xbox_games_folder(root: str = r"C:\XboxGames", *, lister=None) -> Dict[
     for title, path in rows:
         content = str(as_path(path) / "Content")
         exe = largest_game_exe(content) or largest_game_exe(path)
-        if not exe:
+        names = game_config_executables(content)
+        if not exe and not names:
             continue
         found[identity_key(title)] = {
             "name": title,
-            "install_dir": str(as_path(exe).parent),
+            "install_dir": str(as_path(exe).parent) if exe else content,
             "exe_path": exe,
-            "expected_process": os.path.basename(exe.replace("\\", "/")),
+            "expected_process": names[0] if names else os.path.basename(exe.replace("\\", "/")),
+            "from_config": bool(names),
         }
     return found
 
@@ -713,9 +772,11 @@ def discover_xbox(cancel_event=None, progress: Progress = None,
         reason = XBOX_AUTO_REASON if exe_name else ""
         hit = folder.get(identity_key(name))
         exe_ver = ""
+        if exe_name.lower() == "gamelaunchhelper.exe":
+            exe_name, reason = "", ""
         if hit:
             install_dir = hit["install_dir"]
-            if not exe_name:
+            if not exe_name or hit.get("from_config"):
                 exe_name = hit["expected_process"]
                 reason = XBOX_DIR_REASON
             if not pkg_ver and hit.get("exe_path"):
@@ -952,12 +1013,13 @@ def discover_ea(cancel_event=None, progress: Progress = None) -> List[GameEntry]
     catalogued as a game — which the supplied library shows happening.
     """
     entries: List[GameEntry] = []
+    icons = display_icons()
     for title, install_dir in sorted(ea_install_dirs().items()):
         if cancel_event is not None and cancel_event.is_set():
             return entries
         if is_blacklisted_name(title) or is_launcher_infrastructure(install_dir):
             continue
-        exe = largest_game_exe(install_dir)
+        exe = game_exe(install_dir, icons.get(install_dir.lower(), ""))
         entries.append(GameEntry(
             name=title, launcher="ea", source="ea",
             exe_path=exe, install_dir=install_dir, working_dir=install_dir,
@@ -1042,15 +1104,47 @@ def _uninstall_entries(match: Callable[[str, str], bool]) -> List[Tuple[str, str
     return out
 
 
+def game_exe(install_dir: str, display_icon: str = "") -> str:
+    """The program to start when the store offers no link.
+
+    The uninstall entry's ``DisplayIcon`` usually names the game itself; the
+    largest ``.exe`` is only the fallback.
+    """
+    icon = str(display_icon or "").strip().strip('"').split(",")[0].strip().strip('"')
+    if (icon.lower().endswith(".exe") and os.path.isfile(icon)
+            and not is_blacklisted_exe(leaf(icon))
+            and os.path.normcase(icon).startswith(os.path.normcase(install_dir).rstrip("\\/") + os.sep)):
+        return icon
+    return largest_game_exe(install_dir)
+
+
+def display_icons() -> Dict[str, str]:
+    """``install directory (lower case) -> DisplayIcon`` from the uninstall keys."""
+    if not IS_WINDOWS:
+        return {}
+    import winreg
+    out: Dict[str, str] = {}
+    for base in (r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+                 r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"):
+        for sub in _iter_registry_subkeys(winreg.HKEY_LOCAL_MACHINE, base):
+            key = base + "\\" + sub
+            icon = _read_registry_value(winreg.HKEY_LOCAL_MACHINE, key, "DisplayIcon")
+            location = _read_registry_value(winreg.HKEY_LOCAL_MACHINE, key, "InstallLocation")
+            if icon and location:
+                out[location.rstrip("\\").lower()] = icon
+    return out
+
+
 def _registry_launcher_discoverer(launcher: str, token: str, note: str):
     def _discover(cancel_event=None, progress: Progress = None) -> List[GameEntry]:
         entries: List[GameEntry] = []
+        icons = display_icons()
         for name, install_dir in _uninstall_entries(lambda hay, n: token in hay):
             if cancel_event is not None and cancel_event.is_set():
                 return entries
             if is_blacklisted_name(name) or is_launcher_infrastructure(install_dir):
                 continue
-            exe = largest_game_exe(install_dir)
+            exe = game_exe(install_dir, icons.get(install_dir.lower(), ""))
             entries.append(GameEntry(
                 name=name, launcher=launcher, source=launcher,
                 exe_path=exe, install_dir=install_dir, working_dir=install_dir,

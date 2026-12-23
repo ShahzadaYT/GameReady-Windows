@@ -183,6 +183,62 @@ def _probe_registry() -> Capability:
 SOURCE_HOST = "rogallylife.com"
 
 
+#: Windows' own connectivity test. A captive portal answers with something else.
+CONNECT_TEST_URL = "http://www.msftconnecttest.com/connecttest.txt"
+CONNECT_TEST_BODY = b"Microsoft Connect Test"
+
+
+def internet_ok(timeout: float = 8) -> bool:
+    """True only when the real internet answered, not a sign-in page."""
+    from urllib.request import urlopen
+
+    try:
+        with urlopen(CONNECT_TEST_URL, timeout=timeout) as reply:
+            return reply.read(64).strip() == CONNECT_TEST_BODY
+    except Exception:                        # any failure means "no internet"
+        return False
+
+
+def keep_awake(on: bool) -> None:
+    """Stop Windows sleeping while ``on``. Applies to the calling thread only."""
+    if not sys.platform.startswith("win"):
+        return
+    import ctypes
+
+    continuous, system, display = 0x80000000, 0x00000001, 0x00000002
+    ctypes.windll.kernel32.SetThreadExecutionState(
+        continuous | (system | display if on else 0))
+
+
+def on_charger() -> Optional[bool]:
+    """``None`` when Windows does not say."""
+    if not sys.platform.startswith("win"):
+        return None
+    import ctypes
+
+    status = (ctypes.c_ubyte * 12)()         # SYSTEM_POWER_STATUS
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+        return None
+    return {0: False, 1: True}.get(status[0])
+
+
+def restart_waiting() -> bool:
+    """True when Windows Update or servicing has a restart pending."""
+    try:
+        import winreg
+    except ImportError:
+        return False
+    base = r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+    for key in (base + r"\WindowsUpdate\Auto Update\RebootRequired",
+                base + r"\Component Based Servicing\RebootPending"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def probe_network(host: str = SOURCE_HOST, *, opener=None,
                   timeout: int = 8, permitted: Optional[bool] = None) -> Capability:
     """Is the recommendation source reachable?

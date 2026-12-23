@@ -143,6 +143,8 @@ class GameEntry:
     #: The user's own decision: ``"game"``, ``"not_game"``, or ``""`` to let
     #: classification decide. Never refreshed by a scan.
     category_override: str = ""
+    #: How the last launch check closed it: "asked", "forced" or "".
+    last_close: str = ""
 
     def __post_init__(self) -> None:
         self.launcher = normalize_launcher(self.launcher or self.source)
@@ -185,11 +187,12 @@ class GameEntry:
             if not c:
                 continue
             leaf = os.path.basename(c.replace("\\", "/"))
-            if leaf and leaf.lower() not in {n.lower() for n in names}:
+            # Microsoft's starter is not the game (discovery.repair_xbox_entry).
+            if leaf and leaf.lower() not in {"gamelaunchhelper.exe", *(n.lower() for n in names)}:
                 names.append(leaf)
         if not names and self.exe_path and not is_pseudo_path(self.exe_path):
             leaf = os.path.basename(self.exe_path.replace("\\", "/"))
-            if leaf.lower().endswith(".exe"):
+            if leaf.lower().endswith(".exe") and leaf.lower() != "gamelaunchhelper.exe":
                 names.append(leaf)
         return names
 
@@ -282,6 +285,10 @@ def load_library(path: Path) -> Tuple[List[GameEntry], str]:
         if not item.get("launcher"):
             entry.launcher = normalize_launcher(item.get("source"))
         entries.append(entry)
+
+    from .discovery import repair_xbox_entry
+    for entry in entries:
+        repair_xbox_entry(entry)
 
     if version != LIBRARY_VERSION:
         return entries, f"Loaded {len(entries)} games (migrated v{version} -> v{LIBRARY_VERSION})."

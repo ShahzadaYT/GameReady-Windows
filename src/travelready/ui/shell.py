@@ -34,6 +34,7 @@ class ModernShell(tk.Frame):
         on_open_source: Callable[[str], None],
         on_toggle_travel_game: Callable[[str], None],
         on_export_report: Callable[[], None],
+        on_try_stores: Optional[Callable[[], None]] = None,
         on_save_sources: Callable[[Sequence[str]], None],
         on_clear_cache: Callable[[], None],
         on_restore_backup: Callable[[str], None],
@@ -105,6 +106,7 @@ class ModernShell(tk.Frame):
             on_start_prepare=on_prepare_travel,
             on_toggle_travel_game=on_toggle_travel_game,
             on_export_report=on_export_report,
+            on_try_stores=on_try_stores,
             on_sync_all_sources=on_sync_all_sources,
         )
         self.settings_view = SettingsView(

@@ -20,6 +20,7 @@ class TravelView(tk.Frame):
         on_toggle_travel_game: Callable[[str], None],
         on_export_report: Callable[[], None],
         on_sync_all_sources: Optional[Callable[[], None]] = None,
+        on_try_stores: Optional[Callable[[], None]] = None,
     ) -> None:
         super().__init__(parent, bg=THEME.bg_root)
         self._on_toggle_travel_game = on_toggle_travel_game
@@ -56,6 +57,9 @@ class TravelView(tk.Frame):
             )
             self.sync_all_btn.pack(side="left", padx=(0, 8))
         make_button(btns, "Trip Report", on_export_report, variant="secondary").pack(side="left", padx=(0, 8))
+        if on_try_stores is not None:
+            make_button(btns, "Try 1 per store", on_try_stores,
+                        variant="secondary").pack(side="left", padx=(0, 8))
         self.resume_btn = make_button(
             btns, "Resume Run", lambda: on_start_prepare(True), variant="secondary"
         )

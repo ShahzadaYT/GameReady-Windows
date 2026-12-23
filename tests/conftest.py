@@ -81,3 +81,12 @@ def _no_remembered_probes():
     clear_start_apps_cache()
     forget_presence()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_network_in_launch_runs(monkeypatch):
+    """A launch run asks Windows' connectivity test; tests must not."""
+    from travelready import environment
+
+    monkeypatch.setattr(environment, "internet_ok", lambda: True)
+    monkeypatch.setattr(environment, "keep_awake", lambda on: None)
