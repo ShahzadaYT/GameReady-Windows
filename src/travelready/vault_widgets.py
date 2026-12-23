@@ -986,13 +986,7 @@ def host_matches_profile_device(device_ctx, profile_device: str) -> bool:
     if dev_id == "unknown":
         return False
     p_dev = (profile_device or "").strip().lower()
-    if dev_id == p_dev:
-        return True
-    if p_dev == "rog_ally_x" and dev_id == "asus_rog_ally_x":
-        return True
-    if p_dev == "rog_ally" and dev_id in ("asus_rog_ally", "asus_rog_ally_rc73"):
-        return True
-    return False
+    return dev_id == p_dev
 
 
 def format_host_hardware_summary(

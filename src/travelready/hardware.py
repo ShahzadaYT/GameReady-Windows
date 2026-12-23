@@ -29,6 +29,8 @@ import sys
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from .device import DeviceSpec, classify
+
 IS_WINDOWS = sys.platform.startswith("win")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if IS_WINDOWS else 0
 
@@ -626,16 +628,17 @@ def _identify_device_label(
     form_factor: str,
     family: ProcessorFamilySpec,
     gpus: Sequence[GpuAdapterInfo],
+    processor_name: str = "",
 ) -> Tuple[str, str]:
     combined = f"{manufacturer} {product_name}".lower()
-    if "rc72" in combined or "rog ally x" in combined:
-        return "asus_rog_ally_x", "ASUS ROG Ally X (RC72LA)"
-    if "rc73" in combined:
-        return "asus_rog_ally_rc73", f"ASUS ROG Ally ({product_name or 'RC73'})"
-    if "rc71" in combined or "rog ally" in combined:
-        return "asus_rog_ally", f"ASUS ROG Ally ({family.display_name})"
+    # Which ASUS model this is, and its id, is travelready.device's call alone.
+    found = classify(DeviceSpec(model=product_name, cpu=processor_name))
+    if found.known:
+        return found.device_class, f"ASUS {found.name} ({product_name})"
+    if "rc7" in combined or "rog ally" in combined or "rog xbox ally" in combined:
+        return UNKNOWN, f"ASUS ROG Ally, variant not identified ({product_name})"
     if "legion go" in combined:
-        return "lenovo_legion_go", f"Lenovo Legion Go ({family.display_name})"
+        return UNKNOWN, f"Lenovo Legion Go ({family.display_name})"
     if "claw" in combined and ("msi" in combined or "micro-star" in combined):
         return "msi_claw", f"MSI Claw ({product_name})"
 
@@ -722,7 +725,8 @@ def detect_device_context(probe: Optional[HardwareProbeBackend] = None) -> Devic
 
     family = classify_processor_family(processor_name, gpus)
     form_factor = _classify_form_factor(manufacturer, product_name, family, battery)
-    device_id, device_label = _identify_device_label(manufacturer, product_name, form_factor, family, gpus)
+    device_id, device_label = _identify_device_label(
+        manufacturer, product_name, form_factor, family, gpus, processor_name)
 
     return DeviceContext(
         device_id=device_id,

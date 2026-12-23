@@ -1457,6 +1457,7 @@ class TravelReadyGUI:
     def _set_device(self, device_class: str) -> None:
         """Store the device choice ('' = detect) and re-judge every plan."""
         preferences.set_device_override(device_class)
+        self.refresh_hardware_context()     # so the badge and views follow
         env = self.environment
         self.device = device_mod.resolve_device(
             spec=env.device if env.device is not None else device_mod.DeviceSpec())
