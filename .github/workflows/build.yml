@@ -82,5 +82,11 @@ jobs:
             'Download the zip, choose Extract All, then open TravelReady.exe.' \
             'It is not code-signed, so Windows may ask: More info, then Run anyway.' '' \
             "SHA-256: $(cut -d' ' -f1 SHA256.txt)" > notes.md
-          gh release create "$TAG" TravelReady-windows-x64.zip SHA256.txt \
-            --prerelease --verify-tag --title "TravelReady ${TAG#v}" --notes-file notes.md
+          # The release may already exist if the tag was made on the website.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" TravelReady-windows-x64.zip SHA256.txt --clobber
+            gh release edit "$TAG" --prerelease --notes-file notes.md
+          else
+            gh release create "$TAG" TravelReady-windows-x64.zip SHA256.txt \
+              --prerelease --verify-tag --title "TravelReady ${TAG#v}" --notes-file notes.md
+          fi
