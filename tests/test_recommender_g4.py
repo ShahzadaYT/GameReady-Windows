@@ -54,6 +54,7 @@ from travelready.optimiser.recommender import (
     recommendation_set_to_change_plan,
 )
 from travelready.optimiser.transaction import apply_plan
+from helpers import clean_install_dir
 from travelready.optimiser.vocab import CANONICAL_GAME_SETTINGS
 from travelready.processes import FakeProcessTable
 
@@ -329,6 +330,7 @@ def test_provisional_read_only_and_unsupported_never_become_safe_and_apply_plan_
     gus.write_bytes(b"[ScalabilityGroups]\r\nsg.ShadowQuality=3\r\n")
 
     entry, ident = _make_identity()
+    entry.install_dir = clean_install_dir()
     catalog_auth = GameCatalogEntry(
         game_id="steam:400",
         title="TestUnrealGame",

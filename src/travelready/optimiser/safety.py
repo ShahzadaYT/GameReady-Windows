@@ -63,12 +63,26 @@ FORBIDDEN_SUFFIXES = frozenset({
     ".db", ".sqlite", ".lnk", ".reg", ".inf", ".msix", ".appx", ".zip", ".7z",
 })
 
-#: Distinctive, unambiguous markers. A substring match anywhere in the path is
-#: enough, because none of these occurs innocently.
-PROTECTED_SUBSTRINGS = (
+#: Distinctive markers, matched as substrings anywhere in a path, so an
+#: occasional innocent hit is possible ("nprotect" is inside
+#: "InformationProtection"); for editing a file that fails safe. The anti-cheat
+#: ones are also what :mod:`travelready.anticheat` looks for in a game folder.
+#: File names come from SteamDatabase/FileDetectionRuleSets and vendor or
+#: support pages; a wrong one only makes a game advice-only.
+ANTICHEAT_SUBSTRINGS = (
     "easyanticheat", "easy anti-cheat", "easy-anti-cheat", "battleye", "battleeye",
     "riot vanguard", "ricochet", "punkbuster", "xigncode", "gameguard",
     "nprotect", "mhyprot", "anticheat", "anti-cheat", "anti_cheat",
+    "beclient", "beservice", "start_protected_game", "eac_server", "xhunter1",
+    "aceantibot", "hoyokprotect", "neacsafe",
+    "randgrid", "npggnt", "blackcall", "blackcat64", "blackcipher",
+    "tp3helper", "tensafe", "pnkbstr", "anybrainsdk", "fredaikis",
+)
+
+#: Anti-cheat files too ordinary in form to match as a substring.
+ANTICHEAT_FILES = frozenset({"nep2.dll", "cerebro.dll", "pbsvc.exe", "pbsv.dll"})
+
+PROTECTED_SUBSTRINGS = ANTICHEAT_SUBSTRINGS + (
     "anti-tamper", "antitamper", "denuvo", "securom", "starforce", "safedisc",
     "vmprotect", "themida", "steam_api", "steamworks",
     "secure boot", "secureboot", "memory integrity", "code integrity",
@@ -77,9 +91,13 @@ PROTECTED_SUBSTRINGS = (
 #: Short or ambiguous markers, matched only as whole words so that ordinary
 #: titles are not caught. Without this, "eac" would block a game whose folder
 #: is "Peaceful Nights" and "drm" would block "Drmanhattan".
-PROTECTED_WORDS = (
-    "eac", "vgk", "vgc", "vanguard", "drm", "faceit", "esea", "sgguard",
-    "hshield", "licence", "license", "licensing", "activation", "entitlement",
+ANTICHEAT_WORDS = (
+    "eac", "vgk", "vgc", "vanguard", "faceit", "esea", "sgguard", "hshield",
+    "equ8", "xem", "xtrap",
+)
+
+PROTECTED_WORDS = ANTICHEAT_WORDS + (
+    "drm", "licence", "license", "licensing", "activation", "entitlement",
     "ownership", "token", "authtoken", "credentials", "signature", "codesign",
 )
 
@@ -142,6 +160,8 @@ def protected_marker_in(low_path: str) -> str:
         if marker in low_path:
             return marker
     words = set(re.split(r"[^a-z0-9]+", low_path))
+    if low_path.rsplit("\\", 1)[-1] in ANTICHEAT_FILES:
+        return low_path.rsplit("\\", 1)[-1]
     for marker in PROTECTED_WORDS:
         if marker in words:
             return marker

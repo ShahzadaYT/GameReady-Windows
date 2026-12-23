@@ -52,6 +52,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Callable, List, Optional, Sequence
 
+from . import anticheat
 from .library import (
     GameEntry, as_path, effective_launch_method, effective_launch_target,
     is_pseudo_path,
@@ -790,7 +791,7 @@ def _run_test_locked(
         launcher_ref = _completed(table, launcher_ref)
         if stopped():
             emit_phase("closing")
-            _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep,
+            _cleanup(entry, result, table, game_ref, launcher_ref, cleanup, log, sleep,
                      plan=plan, pre_existing=pre_existing, clock=clock,
                      exit_timeout=exit_timeout)
             emit_phase("stopped")
@@ -824,7 +825,7 @@ def _run_test_locked(
             launcher_ref = _completed(table, launcher_ref)
             if stopped():
                 emit_phase("closing")
-                _cleanup(result, table, None, launcher_ref, cleanup, log, sleep,
+                _cleanup(entry, result, table, None, launcher_ref, cleanup, log, sleep,
                          plan=plan, pre_existing=pre_existing, clock=clock,
                          exit_timeout=exit_timeout)
                 emit_phase("stopped")
@@ -839,7 +840,7 @@ def _run_test_locked(
                 result.verified_by = how
                 result.time_to_launch = round(clock() - t_start, 2)
                 emit_phase("closing")
-                _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep,
+                _cleanup(entry, result, table, game_ref, launcher_ref, cleanup, log, sleep,
                          plan=plan, pre_existing=pre_existing, clock=clock,
                          exit_timeout=exit_timeout)
                 return finish(STATUS_TIMEOUT, OUTCOME_LATE_START, STAGE_TIMEOUT)
@@ -859,7 +860,7 @@ def _run_test_locked(
             log(f"STAGE_TIMEOUT — game process "
                 f"'{', '.join(plan.process_names) or '?'}' never appeared within {lt:.0f}s.")
         emit_phase("closing")
-        _cleanup(result, table, None, launcher_ref, cleanup, log, sleep,
+        _cleanup(entry, result, table, None, launcher_ref, cleanup, log, sleep,
                  plan=plan, pre_existing=pre_existing, clock=clock,
                  exit_timeout=exit_timeout)
         return finish(STATUS_TIMEOUT, outcome, STAGE_TIMEOUT)
@@ -890,7 +891,7 @@ def _run_test_locked(
     respawns = 0
     while clock() < validate_until:
         if stopped():
-            _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep)
+            _cleanup(entry, result, table, game_ref, launcher_ref, cleanup, log, sleep)
             return finish(STATUS_STOPPED, OUTCOME_STOPPED)
         if not table.same_process(game_ref):
             replacement = None
@@ -928,7 +929,7 @@ def _run_test_locked(
         result.game_survived = True
         log(f"GAME_SURVIVED — '{actual_name or game_pid}' still running after {vt:.0f}s. PASS.")
         emit_phase("closing")
-        _cleanup(result, table, game_ref, launcher_ref, cleanup, log, sleep,
+        _cleanup(entry, result, table, game_ref, launcher_ref, cleanup, log, sleep,
                  plan=plan, pre_existing=pre_existing, clock=clock,
                  exit_timeout=exit_timeout)
         outcome = OUTCOME_RESPAWNED if respawns else (
@@ -938,7 +939,7 @@ def _run_test_locked(
     result.game_survived = False
     log("Game process exited before the validation window elapsed. FAIL.")
     emit_phase("closing")
-    _cleanup(result, table, None, launcher_ref, cleanup, log, sleep,
+    _cleanup(entry, result, table, None, launcher_ref, cleanup, log, sleep,
              plan=plan, pre_existing=pre_existing, clock=clock,
              exit_timeout=exit_timeout)
     return finish(STATUS_FAIL, OUTCOME_IMMEDIATE_EXIT, STAGE_GAME_FAILED)
@@ -972,7 +973,7 @@ def _completed(table: ProcessTable, ref: Optional[ProcInfo]) -> Optional[ProcInf
     return ref
 
 
-def _cleanup(result: TestResult, table: ProcessTable, game: Optional[ProcInfo],
+def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Optional[ProcInfo],
              launcher: Optional[ProcInfo], cleanup: bool,
              log: Callable[[str], None], sleep,
              plan: Optional[DetectionPlan] = None,
@@ -985,12 +986,15 @@ def _cleanup(result: TestResult, table: ProcessTable, game: Optional[ProcInfo],
     while it is provably still that process: a PID that now belongs to another
     program is reported and left alone. Protected processes are refused inside
     :mod:`travelready.processes`; survivors are reported rather than escalated
-    against. Survivors or an incomplete process table also set
+    against. A game that is not known to be free of anti-cheat is only asked
+    to close, never forced. Survivors or an incomplete process table also set
     ``result.halt_queue`` so the sequential queue halts safely.
     """
     if not cleanup:
         return
     result.cleanup_performed = True
+    verdict = anticheat.assess(entry)
+    log(f"Anti-cheat check ({verdict.status}): {verdict.reason}")
     ok_all = True
     survivors: List[int] = []
     for ref in (game, launcher):
@@ -1003,7 +1007,8 @@ def _cleanup(result: TestResult, table: ProcessTable, game: Optional[ProcInfo],
                     f"not the one this test started; left alone.")
             continue
         ok, lines = table.terminate_tree(ref.pid, GRACEFUL_WAIT, FORCE_WAIT,
-                                         sleep=sleep, expected=ref)
+                                         sleep=sleep, expected=ref,
+                                         assessment=verdict)
         for line in lines:
             log(line)
         if not ok:
@@ -1034,7 +1039,8 @@ def _cleanup(result: TestResult, table: ProcessTable, game: Optional[ProcInfo],
                     owned[p] = table.info(p)
                     log(f"Closing newly spawned matching process {p} ({table.image_name_of(p)})")
                     ok, lines = table.terminate_tree(p, GRACEFUL_WAIT, FORCE_WAIT,
-                                                     sleep=sleep, expected=owned[p])
+                                                     sleep=sleep, expected=owned[p],
+                                                     assessment=verdict)
                     for line in lines:
                         log(line)
                     if not ok:
@@ -1072,7 +1078,8 @@ def _cleanup(result: TestResult, table: ProcessTable, game: Optional[ProcInfo],
         if not result.halt_reason:
             result.halt_reason = (
                 f"'{result.name}' left surviving process(es) {survivors}; "
-                f"halting queue rather than launching the next game."
+                f"halting queue rather than launching the next game. "
+                f"Close it yourself, then continue."
             )
 
     result.cleanup_ok = ok_all

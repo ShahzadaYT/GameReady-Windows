@@ -18,6 +18,7 @@ import sys
 import pytest
 
 from helpers import VirtualClock, executables_exist
+from travelready.anticheat import CLEAR, Assessment
 from travelready import launch_tester as lt, processes
 from travelready.library import GameEntry
 from travelready.processes import (
@@ -219,11 +220,17 @@ def test_a_protected_child_survives_its_parent_being_closed(monkeypatch):
         child = table.info(pid)
         assert child is not None and child.name.lower() == "ping.exe"
 
-        ok, log = table.terminate_tree(parent.pid, graceful_wait=1, force_wait=5)
+        # A protected child in the tree means nothing is forced, so the
+        # windowless parent stays open for the user to close.
+        ok, log = table.terminate_tree(parent.pid, graceful_wait=1, force_wait=1,
+                                       assessment=Assessment(CLEAR, ""))
 
         table.invalidate()
-        assert ok, log
+        assert not ok, log
         assert any("REFUSED" in line for line in log)
+        assert parent.poll() is None, log
+        # Forcing the parent alone must still leave the child running (no /T).
+        assert table._kill(parent.pid, True)
         parent.wait(timeout=10)
         assert table.same_process(child), log
     finally:

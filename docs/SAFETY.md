@@ -18,6 +18,36 @@ The design goal is that targeting such a component is **difficult or
 impossible**, not merely discouraged. The rules below are enforced in code and
 pinned by `tests/test_safety.py`.
 
+## Anti-cheat games
+
+This policy **lowers the risk. It is not a guarantee**, and the app must not
+claim one. A game can use anti-cheat that neither the list nor the file check
+knows about.
+
+`anticheat.py` answers `protected`, `clear` or `unknown`, always with a reason.
+`unknown` is treated as protected everywhere.
+
+* **The list** is a snapshot of
+  [AreWeAntiCheatYet](https://github.com/AreWeAntiCheatYet/AreWeAntiCheatYet)
+  (MIT; licence, commit and date are in `src/travelready/data/anticheat/`),
+  matched by Steam ID or Epic namespace, then by exact title. It only lists
+  games that *have* anti-cheat, so absence from it proves nothing.
+* **The file check** reads names in the game's install folder and opens nothing.
+  `clear` needs that check to finish. A missing, empty or unreadable folder, a
+  linked folder, too many files, a Battle.net game (Blizzard's Warden leaves no
+  file to find), or an install folder that was only guessed from
+  a shortcut or folder scan gives `unknown`.
+
+| For a protected or unknown game | |
+|---|---|
+| Config files | Never written. `apply_plan` refuses, so no screen can bypass it. Change settings in the game's own menu. |
+| Undo | Still restores a backup of your original file. |
+| Lossless Scaling | Not suggested. |
+| Closing | Asked to close normally, never forced. If it stays open the queue halts and you close it. |
+
+For every game: no injection, no DLL swaps, no memory reading, no launch-argument
+changes and no elevation.
+
 ## How it is enforced
 
 ### Whitelist first
@@ -83,7 +113,8 @@ information only, through documented interfaces, and writes nothing.
 `processes.py` refuses to terminate any PID in `PROTECTED_PROCESSES` — anti-cheat,
 DRM, launcher authentication and OS components — and the refusal lives inside
 `ProcessTable.terminate`, so no caller can route around it. There is no
-force parameter. Cleanup only ever touches the tree TravelReady started or
+force parameter. A forced close happens only when the game is `clear` and no
+protected process is in its tree. Cleanup only ever touches the tree TravelReady started or
 positively identified as the game, and it never kills a process to make a
 settings write possible: if the game or launcher is running, you close it.
 
@@ -152,6 +183,7 @@ anything opens a file in a write mode or calls `os.replace`.
 
 ## Writing, when it happens
 
+0. verify the game is `clear` of anti-cheat (above);
 1. verify the game is not running;
 2. verify a config-rewriting launcher is not running;
 3. re-resolve the target path;

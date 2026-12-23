@@ -13,6 +13,7 @@ a = Analysis(
     pathex=["src"],
     binaries=[],
     datas=[
+        ("src/travelready/data/anticheat", "travelready/data/anticheat"),
         ("src/travelready/optimiser/data/profiles", "travelready/optimiser/data/profiles"),
         ("src/travelready/optimiser/data/kb", "travelready/optimiser/data/kb"),
     ],

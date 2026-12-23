@@ -31,4 +31,5 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
+"travelready" = ["data/anticheat/*"]
 "travelready.optimiser" = ["data/profiles/*.json", "data/profiles/*.md", "data/kb/*.json"]
