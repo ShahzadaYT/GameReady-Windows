@@ -5,8 +5,8 @@ look right.
 
 ## Get ready
 
-1. Copy `TravelReady.exe` to the handheld, into a folder such as
-   `Documents\TravelReady`, and open it.
+1. Copy the TravelReady zip to the handheld, extract it into a folder such as
+   `Documents\TravelReady`, and open `TravelReady.exe`.
 2. If Windows says "Windows protected your PC", choose **More info**, then
    **Run anyway**. The app is not code-signed yet.
 3. Connect the charger and the internet.

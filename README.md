@@ -37,18 +37,19 @@ DISCOVER → PREPARE → LAUNCH → VERIFY → CLEAN UP → OPTIMISE → VERIFY 
 
 ## Download and run
 
-TravelReady is a single portable program. There is nothing to install and
-nothing else to download.
+TravelReady is a portable program. There is nothing to install and nothing
+else to download.
 
 **You need:** Windows 10 or 11, 64-bit. An internet connection is only needed
 to download game-settings recommendations; checking your games does not need
 one.
 
-1. Open the [Releases](../../releases/latest) page and download
-   **`TravelReady.exe`**.
-2. Put it anywhere you like, for example in a `TravelReady` folder in your
-   Documents.
-3. Double-click it.
+1. Open the [Releases](../../releases) page and download the
+   **TravelReady zip**.
+2. Right-click it, choose **Extract All**, and put the folder anywhere you
+   like, for example in your Documents.
+3. In that folder, double-click **`TravelReady.exe`**. Keep the `_internal`
+   folder next to it.
 
 **"Windows protected your PC".** TravelReady is not code-signed yet, so
 Windows SmartScreen may show this warning the first time. Choose **More info**,
@@ -56,7 +57,7 @@ then **Run anyway**. To check you have the genuine file, compare its SHA-256
 checksum with the one listed in the release notes. In PowerShell:
 
 ```
-Get-FileHash .\TravelReady.exe -Algorithm SHA256
+Get-FileHash .\TravelReady-windows-x64.zip -Algorithm SHA256
 ```
 
 ### First run
@@ -113,7 +114,7 @@ folder**.
 ### Removing TravelReady
 
 1. Close TravelReady.
-2. Delete `TravelReady.exe`.
+2. Delete the folder you extracted (`TravelReady.exe` and `_internal`).
 3. Delete the `%LOCALAPPDATA%\TravelReady` folder.
 
 Nothing else is left behind: TravelReady makes no registry entries and installs
@@ -357,7 +358,7 @@ Building the Windows executable:
 
 ```
 pip install pyinstaller
-pyinstaller travelready.spec  # -> dist/TravelReady.exe
+pyinstaller travelready.spec  # -> dist/TravelReady/TravelReady.exe
 ```
 
 ---

@@ -1,10 +1,11 @@
 # PyInstaller spec for the Windows build.
 #
 #   pip install pyinstaller
-#   pyinstaller travelready.spec
+#   pyinstaller --noconfirm travelready.spec
 #
-# Produces dist/TravelReady.exe — a single windowed executable with no runtime
-# dependencies beyond what Windows already provides.
+# Produces dist/TravelReady/: TravelReady.exe plus an _internal folder, with no
+# runtime dependencies beyond what Windows already provides. It is deliberately
+# not a single self-extracting file, which antivirus tools flag more often.
 
 block_cipher = None
 
@@ -30,9 +31,8 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
+    [],
+    exclude_binaries=True,
     name="TravelReady",
     debug=False,
     bootloader_ignore_signals=False,
@@ -43,4 +43,13 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+)
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="TravelReady",
 )
