@@ -67,6 +67,10 @@ _KEY_ALIASES: Dict[str, str] = {
     "fsr": "fsr_mode",
     "amd fsr": "fsr_mode",
     "upscaling": "upscaling_mode",
+    "maximum frame rate": "frame_rate_limit",
+    "screen space reflections quality": "reflection_quality",
+    "volumetric fog resolution": "volumetric_effects",
+    "volumetric cloud quality": "volumetric_effects",
 }
 
 
@@ -96,6 +100,8 @@ def _parse_kv_settings(lines: List[str]) -> Tuple[Dict[str, str], str]:
     settings: Dict[str, str] = {}
     resolution = ""
     for line in lines:
+        # Deck Verified writes markdown: "- **VSYNC:** Off".
+        line = re.sub(r"^\s*[-*]\s+", "", line).replace("**", "")
         res_m = _RES_RE.search(line)
         if res_m and not resolution:
             resolution = res_m.group(1).lower().replace("×", "x").replace(" ", "")
@@ -594,9 +600,6 @@ class PCGamingWikiAdapter(SourceAdapter):
         if up_m:
             up_val = up_m.group(1).strip()
             notes_parts.append(f"Upscaling: {up_val}")
-            if "fsr" in up_val.lower():
-                in_game["fsr_mode"] = "quality"
-                in_game["upscaling_mode"] = "quality"
         cfg_m = self._CFG_WIN_RE.search(wikitext)
         if cfg_m:
             notes_parts.append(f"Config: {cfg_m.group(1).strip()}")

@@ -184,6 +184,9 @@ Settings:
 travelready settings show    "Cyberpunk 2077"   # read-only comparison
 travelready settings dry-run "Cyberpunk 2077"   # the exact diff a write would make
 travelready settings apply   "Cyberpunk 2077"   # asks before changing anything
+travelready settings undo    "Cyberpunk 2077"   # put the file back
+travelready settings preset  battery            # battery, balanced or performance
+travelready catalog check                       # validate the per-game files
 travelready settings restore "Cyberpunk 2077"   # put the backup back
 ```
 

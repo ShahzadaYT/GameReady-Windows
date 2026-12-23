@@ -195,7 +195,8 @@ def test_pcgamingwiki_and_steam_community_adapters():
     pcgw_profs, pcgw_st = PCGamingWikiAdapter(fetcher=pcgw_fetcher).discover(ident)
     assert pcgw_st.status == "found"
     assert pcgw_profs[0].hierarchy_tier == HIERARCHY_GAME_PC
-    assert pcgw_profs[0].in_game_settings["fsr_mode"] == "quality"
+    # A feature list is not a tested setting.
+    assert pcgw_profs[0].in_game_settings == {}
 
     sc_profs, sc_st = SteamCommunityAdapter(fetcher=steam_fetcher).discover(ident)
     assert sc_st.status == "found"

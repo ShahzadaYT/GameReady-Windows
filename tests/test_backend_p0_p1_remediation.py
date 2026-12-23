@@ -45,6 +45,12 @@ from travelready.processes import ProcInfo, ProcessTable
 NOW = datetime(2026, 11, 10, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _sample_profiles(monkeypatch):
+    """Stand-in profile data; none is shipped."""
+    monkeypatch.setattr("travelready.optimiser.profiles.BUNDLED_PROFILE_DIR",
+                        Path(__file__).parent / "fixtures" / "profiles")
+
 # ============================================================================
 # P0.1 — Transaction Restore Failure Handling
 # ============================================================================

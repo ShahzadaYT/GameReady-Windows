@@ -1,0 +1,10 @@
+{
+  "id": "ace-combat-7",
+  "title": "ACE COMBAT 7: SKIES UNKNOWN",
+  "store_ids": {"steam": "502500"},
+  "config": {
+    "path": "%LOCALAPPDATA%\\BANDAI NAMCO Entertainment\\ACE COMBAT 7\\Config\\GameUserSettings.ini",
+    "format": "ini",
+    "keys": {}
+  }
+}

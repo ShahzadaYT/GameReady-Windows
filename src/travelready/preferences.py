@@ -21,10 +21,10 @@ Reading it never writes.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Dict, Optional
 
 from .apppaths import data_dir
 from .textnorm import atomic_write
@@ -42,6 +42,9 @@ class Preferences:
     rogallylife_sync_allowed: bool = False
     rogallylife_decided_at: str = ""
     rogallylife_note: str = ""
+    #: Battery, Balanced or Performance for the library, and per game ID.
+    preset: str = "balanced"
+    game_presets: Dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "Preferences":
@@ -60,6 +63,8 @@ class Preferences:
         # Only a real boolean true enables sync; "yes", 1 or a typo do not.
         prefs.rogallylife_sync_allowed = prefs.rogallylife_sync_allowed is True
         prefs.device_override = str(prefs.device_override or "").strip().lower()
+        if not isinstance(prefs.game_presets, dict):
+            prefs.game_presets = {}
         return prefs
 
     def save(self, path: Optional[Path] = None) -> None:

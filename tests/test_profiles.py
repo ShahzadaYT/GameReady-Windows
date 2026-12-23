@@ -26,13 +26,9 @@ VALID = {
 }
 
 
-def test_bundled_profiles_are_verified():
-    """The 5 curated offline profiles ship bundled with verified attribution."""
-    store = P.ProfileStore.load([P.BUNDLED_PROFILE_DIR])
-    assert len(store) == 5
-    assert store.errors == []
-    names = {p.game_name for p in store.profiles}
-    assert names == {"Cyberpunk 2077", "Elden Ring", "Baldur's Gate 3", "Hades", "Dead Cells"}
+def test_no_uncited_profiles_are_shipped():
+    """The five removed ones cited pages that no longer exist."""
+    assert len(P.ProfileStore.load([P.BUNDLED_PROFILE_DIR])) == 0
 
 
 def test_valid_profile_loads_with_attribution():
