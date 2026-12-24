@@ -16,19 +16,17 @@ on other Windows 10 and 11 PCs too.
 
 ## Download
 
-**[Download TravelReady (0.6.0 beta 2, zip)](https://github.com/ShahzadaYT/GameReady-Windows/releases/download/v0.6.0-beta.2/TravelReady-windows-x64.zip)**
-· [release notes and checksum](https://github.com/ShahzadaYT/GameReady-Windows/releases/tag/v0.6.0-beta.2)
+**[Download the latest TravelReady (zip)](https://github.com/ShahzadaYT/GameReady-Windows/releases/latest/download/TravelReady-windows-x64.zip)**
+· [release notes and checksum](https://github.com/ShahzadaYT/GameReady-Windows/releases/latest)
 
 It is a portable program for 64-bit Windows 10 or 11. There is nothing to
 install: right-click the zip, choose **Extract All**, then open
 `TravelReady.exe` in the extracted folder. Keep the `_internal` folder next to
 it.
 
-> **This is a beta.** It has not been tested on a handheld or with real games
-> yet. The current stable version is
-> [0.4.0](https://github.com/ShahzadaYT/GameReady-Windows/releases/tag/v0.4.0),
-> which has the older screens and
-> [its own guide](https://github.com/ShahzadaYT/GameReady-Windows/blob/v0.4.0/README.md).
+> **0.6.0 is new.** It has not been tested on a handheld or with real games
+> yet. If you try it, please
+> [tell us how it went](https://github.com/ShahzadaYT/GameReady-Windows/issues).
 
 **"Windows protected your PC".** TravelReady is not code-signed yet, so Windows
 may show this the first time. Choose **More info**, then **Run anyway**. Only
@@ -119,9 +117,9 @@ More detail:
   it, but it lists your games and folders, so read it first.
 
 Everything TravelReady saves is in `%LOCALAPPDATA%\TravelReady`. To remove the
-app, delete the folder you extracted and that folder.
+app, delete that folder and the one you extracted.
 
-**Want to help test the beta?** Follow the
+**Want to help test it?** Follow the
 [test steps](docs/DEVICE_TEST.md).
 
 ## For developers
