@@ -94,22 +94,29 @@ def ready_count(games: Sequence[Game]) -> int:
 
 
 def trip_line(trip: Trip) -> str:
-    """What stands between now and every game being ready, from the same statuses."""
-    parts = []
-    if trip.next_step == "prepare":
-        time = f", about {trip.minutes} min" if trip.minutes else ""
-        parts.append(f"{trip.count} to prepare{time}")
+    """Every game that is not ready, each counted once, so ready plus these is the total."""
     games = trip.games
-    for count, one, many in (
-        (sum(g.status is Status.NEEDS_YOU and not g.auto for g in games), "needs you", "need you"),
-        (sum(g.status is Status.EXPIRES for g in games), "expires too soon", "expire too soon"),
-        (sum(g.status is Status.WONT_WORK for g in games), "won't work offline",
-         "won't work offline"),
-        (sum(g.status is Status.LAUNCHED for g in games), "not tried offline yet",
-         "not tried offline yet"),
+    new = sum(g.auto for g in games)
+    time = f", about {trip.minutes} min" if trip.minutes else ""
+    # What Get ready starts can include a game listed below, so then it is said apart.
+    apart = trip.next_step == "prepare" and trip.count and trip.count != new
+    parts = []
+    if new:
+        parts.append(f"{new} to prepare{'' if apart else time}")
+    for status, one, many in (
+        (Status.NEEDS_YOU, "needs you", "need you"),
+        (Status.EXPIRES, "expires too soon", "expire too soon"),
+        (Status.WONT_WORK, "won't work offline", "won't work offline"),
     ):
+        count = sum(g.status is status and not g.auto for g in games)
         if count:
             parts.append(f"{count} {one if count == 1 else many}")
+    untried = sum(g.status is Status.LAUNCHED for g in games)
+    if untried:
+        parts.append(f"{untried} of the ready games {'is' if untried == 1 else 'are'} "
+                     "not tried offline yet")
+    if apart:
+        parts.append(f"Get ready starts {trip.count} game{'' if trip.count == 1 else 's'}{time}")
     return ". ".join(parts) + "." if parts else ""
 
 

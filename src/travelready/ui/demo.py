@@ -56,14 +56,14 @@ class DemoBackend:
         self.sources = {"deckverified": True}
 
     def trip(self) -> Trip:
-        waiting = sum(1 for g in self.games if g.reason == "not prepared yet"
-                      or g.status is Status.EXPIRES)
+        waiting = sum(1 for g in self.games if g.auto)
         if waiting:
             step = "prepare"
         elif any(g.status is Status.LAUNCHED for g in self.games):
             step = "rehearse"
         else:
-            step = "ready"
+            waiting = sum(1 for g in self.games if g.status <= Status.EXPIRES)
+            step = "blocked" if waiting else "ready"
         if not self.games:
             step = "scan"
         return Trip(self.return_date, tuple(self.games), step, waiting, date(2027, 1, 19),
@@ -99,7 +99,8 @@ class DemoBackend:
                 can_apply=False)
         else:
             settings = GameSettings(preset, rows, "Estimate, not tested on this game",
-                                    can_apply=not applied, can_undo=applied)
+                                    can_apply=not applied, can_undo=applied,
+                                    safety="No anti-cheat found. The file is backed up first.")
         return GamePage(game, settings, "61 GB" if game.store == "Steam" else "")
 
     def app_settings(self) -> AppSettings:

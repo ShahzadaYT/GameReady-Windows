@@ -13,7 +13,6 @@ from .widgets import BODY, BOLD, RING, TITLE, measuring_fonts, px
 
 #: Backgrounds for games without a picture; white text reads on each.
 FALLBACKS = ("#2b4c7e", "#5b3a6e", "#1f5f5b", "#6e3b3b", "#4d5a2a", "#3d3f7a", "#6b4a24")
-SMALL = (BODY[0], 10, "bold")
 
 
 def colour_for(name: str) -> str:
@@ -64,9 +63,9 @@ class TileGrid(tk.Canvas):
     def __init__(self, parent: tk.Misc, tiles: Sequence[Tile], *, key: str, art: ArtCache,
                  on_open: Callable[[int], None], index: int = 0,
                  empty: str = "No games yet. Press Scan for games.") -> None:
-        super().__init__(parent, bg=parent.cget("bg"), highlightthickness=RING,
-                         highlightbackground=parent.cget("bg"),
-                         highlightcolor=parent.cget("bg"), takefocus=1, width=1, height=1)
+        # No border: the tiles' left edge lines up with the cards above.
+        super().__init__(parent, bg=parent.cget("bg"), highlightthickness=0, takefocus=1,
+                         width=1, height=1)
         self.key = key
         self.tiles = list(tiles)
         self.art = art
@@ -91,10 +90,12 @@ class TileGrid(tk.Canvas):
     # -- shape ---------------------------------------------------------------
     def layout(self) -> dict:
         """Where tiles go for the size the grid has now."""
-        width, height = self.winfo_width() - 2 * RING, self.winfo_height() - 2 * RING
+        width, height = self.winfo_width(), self.winfo_height() - 2 * RING
         gap, bar = px(self, 10), px(self, 8)
         line = self._bold.metrics("linespace")
-        text_h = 2 * line + px(self, 10)
+        # A second line for long names, where the window is tall enough.
+        names = 2 if height >= px(self, 190) + 4 * line else 1
+        text_h = (names + 2) * line + px(self, 10)      # name, store, status
         natural = px(self, 215) + text_h
         # Another row only while each cover stays tall enough for a poster's shape.
         rows = max(1, (height + gap) // (px(self, 170) + text_h + gap))
@@ -109,15 +110,27 @@ class TileGrid(tk.Canvas):
         tile_w = min(wanted, room)
         if len(self.tiles) >= cols:     # spread the spare width over full rows
             tile_w = min((room - gap * (cols - 1)) // cols, max(wanted, cover * 22 // 25))
-        left = max(0, (room - cols * tile_w - (cols - 1) * gap) // 2)
+        # Few enough to show them all with larger covers? Then choose the rows from that.
+        best, smallest, count = tile_w * cover, cover, len(self.tiles)
+        for r in range(1, count + 1):
+            h = (height - gap * (r - 1)) // r
+            if h - text_h < max(smallest, px(self, 48)):
+                break
+            c = -(-count // r)
+            w = (room - gap * (c - 1)) // c
+            tall = min(h - text_h, px(self, 360), w * 3 // 2)
+            wide = min(w, max(px(self, 150), tall * 22 // 25))
+            if w >= px(self, 150) and tall >= smallest and wide * tall > best:
+                best, cover, tile_h, tile_w = wide * tall, tall, tall + text_h, wide
+                cols, rows = c, r
         return {"cols": cols, "rows": rows, "w": tile_w, "h": tile_h, "cover": cover,
-                "gap": gap, "left": left, "line": line, "width": width, "height": height}
+                "gap": gap, "line": line, "names": names, "width": width, "height": height}
 
     def box(self, index: int, shape: Optional[dict] = None) -> Tuple[int, int, int, int]:
         """A tile's rectangle on the canvas, scrolled as it is now."""
         s = shape or self.layout()
         row, col = divmod(index, s["cols"])
-        x = RING + s["left"] + col * (s["w"] + s["gap"])
+        x = col * (s["w"] + s["gap"])
         y = RING + (row - self.first) * (s["h"] + s["gap"])
         return x, y, x + s["w"], y + s["h"]
 
@@ -218,11 +231,11 @@ class TileGrid(tk.Canvas):
         if s["width"] <= 1:
             return
         if not self.tiles:
-            self.create_text(RING + px(self, 4), RING + px(self, 16), text=self.empty,
+            self.create_text(px(self, 4), RING + px(self, 16), text=self.empty,
                              anchor="w", fill=THEME.text_secondary, font=BODY,
                              width=s["width"] - px(self, 8))
             if self.focused:
-                self.create_rectangle(RING + 1, RING + 1, s["width"], px(self, 34),
+                self.create_rectangle(1, RING + 1, s["width"] - 1, px(self, 34),
                                       outline=THEME.text_primary, width=2)
             return
         cols = s["cols"]
@@ -240,7 +253,7 @@ class TileGrid(tk.Canvas):
             view = s["height"]
             bar = max(px(self, 24), view * s["rows"] // total)
             y = RING + (view - bar) * self.first // (total - s["rows"])
-            x = RING + s["width"]
+            x = s["width"]
             self.create_rectangle(x - px(self, 4), y, x, y + bar, fill=THEME.text_muted,
                                   outline="")
 
@@ -263,28 +276,19 @@ class TileGrid(tk.Canvas):
                 self._shown.append(image)
                 self.create_image(x0, y0, image=image, anchor="nw", tags="art")
             else:
-                self.create_rectangle(x0, y0, x1, y0 + s["cover"], fill=colour_for(tile.name), outline="")
-                rows = min(3, max(1, (s["cover"] - 2 * pad - line) // line))
-                for n, text in enumerate(wrap_lines(tile.name, self._bold,
-                                                    width - 2 * pad, rows)):
-                    self.create_text(x0 + pad, y0 + s["cover"] - pad - (rows - n) * line, text=text,
-                                     anchor="nw", fill="#ffffff", font=BOLD)
-            if image:                   # without one, the store is named underneath
-                store = fit(tile.store, self._font, width - 4 * pad)
-                label = self.create_text(x0 + pad, y0 + pad, text=store, anchor="nw",
-                                         fill="#ffffff", font=SMALL)
-                a, b, c, d = self.bbox(label)
-                back = self.create_rectangle(a - 4, b - 1, c + 4, d + 1, fill=THEME.bg_root,
-                                             outline="")
-                self.tag_lower(back, label)
-        top = y0 + s["cover"] + px(self, 4)
-        first = tile.name if image or not s["cover"] else tile.store
-        self.create_text(x0 + pad, top, text=fit(first, self._bold, width - 2 * pad),
-                         anchor="nw", fill=THEME.text_primary, font=BOLD)
-        room = width - 2 * pad
+                self.create_rectangle(x0, y0, x1, y0 + s["cover"], fill=colour_for(tile.name),
+                                      outline="")
+        # Name, store and status are always under the picture, so no label hides a logo.
+        top, room = y0 + s["cover"] + px(self, 4), width - 2 * pad
+        for n, text in enumerate(wrap_lines(tile.name, self._bold, room, s["names"])):
+            self.create_text(x0 + pad, top + n * line, text=text, anchor="nw",
+                             fill=THEME.text_primary, font=BOLD)
+        low = top + s["names"] * line
+        self.create_text(x0 + pad, low, text=fit(tile.store, self._font, room), anchor="nw",
+                         fill=THEME.text_secondary, font=BODY)
         words = next((w for w in tile.status
                       if self._bold.measure(f"{tile.icon} {w}") <= room), tile.status[-1])
-        self.create_text(x0 + pad, top + line, text=fit(f"{tile.icon} {words}", self._bold, room),
+        self.create_text(x0 + pad, low + line, text=fit(f"{tile.icon} {words}", self._bold, room),
                          anchor="nw", fill=tile.tint, font=BOLD)
         if current:
             edge = max(2, px(self, 3))

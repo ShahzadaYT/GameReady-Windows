@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -301,7 +301,8 @@ def test_what_prepare_does_by_itself_is_not_a_warning(world, open_app):  # noqa:
     again, xbox = games["Alpha Game"], games["Beta Quest"]
     assert again.badge == "Launch again" and tile_status(again)[2] == "plain"
     assert xbox.badge == "Needs you: allow Xbox offline" and tile_status(xbox)[2] == "attention"
-    assert trip_line(backend.trip()).startswith("2 to prepare. 1 needs you.")
+    assert trip_line(backend.trip()) == (
+        "1 to prepare. 1 needs you. Get ready starts 2 games.")
     alpha.last_result = "FAIL"                                     # a failed start wants a look
     failed = next(g for g in backend.trip().games if g.name == "Alpha Game")
     assert failed.badge == "Needs you: last start failed" and not failed.auto
@@ -313,6 +314,28 @@ def test_what_prepare_does_by_itself_is_not_a_warning(world, open_app):  # noqa:
     assert stuck.badge == "Needs you: sign in" and not stuck.auto
     report = prepare_run.render_run_report(prepare_run.load_run(), backend.state.identities)
     assert "Needs you: 2" in report
+
+
+@pytest.mark.parametrize("days_away, auto", [(5, True), (60, False)])
+def test_an_expiring_game_is_counted_once(world, open_app, days_away, auto):  # noqa: F811
+    from travelready.ui.model import ready_count, trip_line
+
+    offline.set_trip(return_date=(date.today() + timedelta(days=days_away)).isoformat())
+    app, backend = open_app()
+    entry = next(e for e in backend.state.entries if e.name == "Alpha Game")
+    entry.launcher, entry.expected_process = "ea", "game.exe"          # EA: 30 days
+    entry.online_launch_at = (datetime.now(timezone.utc) - timedelta(days=29)).isoformat()
+    trip = backend.trip()
+    alpha = next(g for g in trip.games if g.name == "Alpha Game")
+    assert alpha.auto is auto
+    targets, _skipped = prepare_run.plan_run(backend.state.identities,
+                                             prepare_run.PrepareOptions())
+    assert trip.count == len(targets)
+    line = trip_line(trip)
+    assert ("expires too soon" in line) is not auto
+    assert ("1 to prepare" in line) is auto
+    assert f"Get ready starts {len(targets)} games" in line          # with the Xbox game
+    assert ready_count(trip.games) == 0
 
 
 def test_battle_net_says_to_try_it_offline():

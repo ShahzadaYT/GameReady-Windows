@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import base64
+import itertools
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 
@@ -227,6 +229,93 @@ def test_down_from_the_top_bar_reaches_the_main_button_then_the_grid():
         root.destroy()
 
 
+@pytest.mark.parametrize("size", [(1280, 672), (1920, 1025)])
+@pytest.mark.parametrize("games", [1, 11, 150])
+def test_the_grid_lines_up_with_the_cards_and_uses_the_room(games, size):
+    root, app, _ = _open(games, size=size)
+    try:
+        for screen in ("trip", "games"):
+            app.show(screen)
+            root.update()
+            grid = app.item(screen)
+            shape = grid.layout()
+            assert grid.winfo_rootx() + grid.box(0, shape)[0] == app.body.winfo_rootx() + px_body(app)
+            if games == 11 and size == (1920, 1025) and screen == "games":
+                assert shape["rows"] == 2 and shape["cover"] > 250      # not one small row
+    finally:
+        root.destroy()
+
+
+def px_body(app):
+    return int(str(app.body.cget("padx")))
+
+
+def test_name_store_and_status_are_under_the_picture():
+    root, app, _ = _open(games=8)
+    try:
+        app.show("games")
+        root.update()
+        grid = app.item("games")
+        shape = grid.layout()
+        cover_bottom = grid.box(0, shape)[1] + shape["cover"]
+        texts = [i for i in grid.find_all() if grid.type(i) == "text"]
+        assert texts and shape["cover"]
+        x0, y0, x1, y1 = grid.box(0, shape)
+        mine = [i for i in texts if x0 <= grid.coords(i)[0] < x1 and y0 <= grid.coords(i)[1] < y1]
+        assert [grid.itemcget(i, "text") for i in mine][:2] == ["Dune Courier", "EA"]
+        assert all(grid.coords(i)[1] >= cover_bottom for i in mine)
+        assert max(grid.bbox(i)[3] for i in mine) <= y1
+    finally:
+        root.destroy()
+
+
+def test_trip_names_the_focused_game_in_full():
+    root, app, backend = _open()
+    try:
+        grid = app.item("trip")
+        app.set_focus(grid)
+        app.press("DPAD_RIGHT")
+        name = grid.tiles[grid.index].name
+        assert name in _labels(app.body)
+    finally:
+        root.destroy()
+
+
+def _labels(widget):
+    for child in widget.winfo_children():
+        if child.winfo_class() == "Label":
+            yield child.cget("text")
+        yield from _labels(child)
+
+
+def test_a_short_window_keeps_covers_on_trip():
+    root, app, _ = _open(games=11, size=(853, 427))
+    try:
+        assert app.item("trip").layout()["cover"] > 0
+        assert app.item("trip").tiles[0].name in _labels(app.body)
+    finally:
+        root.destroy()
+
+
+def test_apply_says_that_the_file_is_backed_up():
+    root, app, _ = _open(size=(1280, 672))
+    try:
+        app.show("game", "g0")
+        root.update()
+        found = []
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                if child.winfo_class() == "Label" and "backed up" in child.cget("text"):
+                    found.append(child)
+                walk(child)
+
+        walk(app.body)
+        assert app.item("apply") and found and found[0].winfo_ismapped()
+    finally:
+        root.destroy()
+
+
 def test_play_runs_only_when_pressed():
     root, app, backend = _open()
     try:
@@ -253,9 +342,38 @@ def _games():
 def test_the_summary_counts_and_the_line_under_it():
     trip = Trip(None, _games(), "prepare", 1, minutes=9)
     assert ready_count(trip.games) == 2
-    assert trip_line(trip) == "1 to prepare, about 9 min. 1 needs you. 1 not tried offline yet."
+    assert trip_line(trip) == "1 to prepare, about 9 min. 1 needs you. 1 of the ready games is not tried offline yet."
     assert trip_line(Trip(None, _games()[:1], "ready")) == ""
     assert "min" not in trip_line(Trip(None, _games(), "prepare", 1))
+
+
+#: Every way a game can stand: (status, Prepare sorts it out by itself).
+KINDS = [(status, False) for status in Status] + [(Status.NEEDS_YOU, True), (Status.EXPIRES, True)]
+
+
+@pytest.mark.parametrize("size", range(6))
+def test_every_status_mix_adds_up_and_agrees(size):
+    for mix in itertools.combinations_with_replacement(KINDS, size):
+        games = tuple(Game(str(i), "G", "Steam", status, auto=auto)
+                      for i, (status, auto) in enumerate(mix))
+        starts = sum(g.auto for g in games)
+        line = trip_line(Trip(None, games, "prepare" if starts else "ready", starts))
+        said = {what: int(n) for n, what in re.findall(
+            r"(\d+) (to prepare|needs? you|expires? too soon|won't work)", line)}
+        assert ready_count(games) + sum(said.values()) == size, (mix, line)
+        tiles = [tile_status(g)[0][0] for g in games]
+        assert said.get("to prepare", 0) == tiles.count("To prepare"), mix
+        assert ready_count(games) == tiles.count("Works offline") + tiles.count("Launched online")
+        assert "Get ready starts" not in line
+        if size:
+            assert steps(Trip(None, games, "ready"))[2].detail.startswith(
+                f"{ready_count(games)} of {size} ")
+
+
+def test_what_get_ready_starts_is_said_when_it_is_not_the_to_prepare_number():
+    games = (Game("a", "A", "EA", Status.EXPIRES), Game("b", "B", "Steam", Status.NEEDS_YOU, auto=True))
+    assert trip_line(Trip(None, games, "prepare", 2, minutes=4)) == (
+        "1 to prepare. 1 expires too soon. Get ready starts 2 games, about 4 min.")
 
 
 def test_a_step_that_cannot_be_checked_is_never_done():

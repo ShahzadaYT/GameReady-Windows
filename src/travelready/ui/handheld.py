@@ -347,8 +347,9 @@ class HandheldApp(tk.Frame):
         card.columnconfigure(0, weight=1)
         many_all = "" if len(games) == 1 else "s"
         headline = f"{ready_count(games)} of {len(games)} game{many_all} ready"
-        label(card, headline if games else "No games yet", font=TITLE).grid(
-            row=0, column=0, sticky="w")
+        head = tk.Frame(card, bg=THEME.bg_surface)
+        head.grid(row=0, column=0, sticky="ew")
+        label(head, headline if games else "No games yet", font=TITLE).pack(side="left")
         self._ready_bar(card, ready_count(games) / max(1, len(games))).grid(
             row=1, column=0, sticky="ew", pady=px(self, 2 if compact else 6))
         wrapped(card, trip_line(trip), fg=THEME.text_secondary).grid(row=2, column=0, sticky="ew")
@@ -361,7 +362,7 @@ class HandheldApp(tk.Frame):
         main.grid(row=0, column=1, rowspan=3, padx=(px(self, 16), 0))
 
         row = tk.Frame(self.body, bg=THEME.bg_root)
-        row.pack(fill="x", pady=px(self, 6 if compact else 10))
+        row.pack(fill="x", pady=(px(self, 6 if compact else 10), px(self, 2)))
         for column, step in enumerate(steps(trip)):
             mark, colour = _STEP[step.state]
             box = make_card(row, pad=px(self, 4 if compact else 8))
@@ -371,7 +372,16 @@ class HandheldApp(tk.Frame):
             wrapped(box, f"{mark}  {step.title}", font=BOLD, fg=colour).pack(fill="x")
             wrapped(box, step.detail, fg=THEME.text_secondary).pack(fill="x")
 
+        # A short window has no line to spare: the name goes beside the headline.
+        focused = wrapped(head if compact else self.body, "", fg=THEME.text_secondary)
+        if games and compact:
+            focused.pack(side="left", fill="x", expand=True, padx=(px(self, 16), 0))
+        elif games:
+            focused.pack(fill="x")
         grid = self._game_grid(games, "trip")
+        if games:                       # a tile cuts a long name; here it is whole
+            grid.on_select = lambda: focused.configure(text=games[grid.index].name)
+            grid.on_select()
         if command:
             for above in ("tab:trip", "tab:games", "tab:settings", "date"):
                 self._links[above, "down"] = "main"
@@ -449,7 +459,7 @@ class HandheldApp(tk.Frame):
         game, settings = page.game, page.settings
         compact = self._compact
         words, icon, tint = tile_status(game)
-        line = "  \u00b7  ".join(filter(None, (game.store, page.size, words[0])))
+        line = "  \u00b7  ".join(filter(None, (game.store, page.size, f"{icon} {words[0]}")))
         if game.to_prepare:             # a rehearsal of it could only say nothing was done
             text, command = "Prepare this game", lambda: self._run(self.backend.prepare, game.id)
         else:
@@ -459,7 +469,7 @@ class HandheldApp(tk.Frame):
             height = self.winfo_height()
             tall = (min(max(height // 5, px(self, 90)), px(self, 170)) if height > 1
                     else px(self, 140))
-            Banner(self.body, game.name, f"{icon}  {line}", game.appid, self.art, tall).pack(
+            Banner(self.body, game.name, line, game.appid, self.art, tall).pack(
                 fill="x")
         head = tk.Frame(self.body, bg=THEME.bg_root)
         head.pack(fill="x", pady=px(self, 2 if compact else 6))
@@ -472,7 +482,7 @@ class HandheldApp(tk.Frame):
             more.pack(side="right")
             rehearse.pack(side="right", padx=px(self, 6))
             play.pack(side="right")
-            wrapped(head, f"{game.name}\n{icon}  {line}", font=BOLD).pack(
+            wrapped(head, f"{game.name}\n{line}", font=BOLD).pack(
                 side="left", fill="x", expand=True)
         else:
             play.pack(side="left")
@@ -490,11 +500,12 @@ class HandheldApp(tk.Frame):
         actions.pack(side="bottom", fill="x")
         blocked = bool(settings.blocked_reason)
         apply = settings.writes_something
+        noted = apply and bool(settings.safety)     # said beside Apply, on the same line
         if apply:
             changes = sum(r.applicable and r.changed for r in settings.rows)
             self._button(actions, f"Apply {changes} change{'' if changes == 1 else 's'}",
                          lambda: self._run(self.backend.apply, game.id), "apply",
-                         primary=True).pack(side="left", fill="x", expand=True)
+                         primary=True).pack(side="left", fill="x", expand=not noted)
         if settings.can_undo:
             def undo() -> None:
                 self._run(self.backend.undo, game.id)
@@ -504,8 +515,9 @@ class HandheldApp(tk.Frame):
             self._button(actions, "Undo", ask if settings.undo_warning else undo,
                          "undo").pack(side="left", fill="x", expand=not apply,
                                       padx=(px(self, 6), 0))
-        if apply and settings.safety:
-            wrapped(card, settings.safety, fg=THEME.text_secondary).pack(side="bottom", fill="x")
+        if noted:
+            wrapped(actions, settings.safety, fg=THEME.text_secondary).pack(
+                side="left", fill="x", expand=True, padx=(px(self, 10), 0))
         notes = [text for text in (settings.advice, settings.source) if text]
         shown = [] if compact else [wrapped(card, text, fg=THEME.text_secondary)
                                     for text in notes]
@@ -555,7 +567,7 @@ class HandheldApp(tk.Frame):
         for r in settings.rows:
             will = r.applicable and r.changed and not blocked
             text = THEME.text_primary if will else muted
-            mark = (("Will change", THEME.accent, THEME.info_bg) if will else
+            mark = (("Will change", THEME.accent, None) if will else
                     ("No change", muted, None) if not r.changed else
                     # A value read from the file proves the game has the setting.
                     ("Set in the game's menu" if r.current is not None else

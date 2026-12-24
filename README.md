@@ -47,7 +47,7 @@ Get-FileHash .\TravelReady-windows-x64.zip -Algorithm SHA256
   can continue a run that was interrupted.
 - **Shows an offline status for each game**, with the reason and what to do
 - **Shows your games as cover tiles**, using the pictures Steam already saved
-  on your PC. Other games get a coloured tile with their name. Nothing is
+  on your PC. Other games get a plain coloured tile. Each tile has the game's name, store and status under it. Nothing is
   downloaded.
 - **Starts a game** with **Play** on its page. TravelReady does not close or
   record that start.

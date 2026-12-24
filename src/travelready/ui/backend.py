@@ -12,6 +12,7 @@ import re
 import queue
 import threading
 import webbrowser
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
@@ -216,10 +217,17 @@ class EngineBackend:
     def _game(self, identity, trip, causes) -> Game:
         status = prepare_run.trip_status(identity, trip, causes.get(identity.key, ""))
         inst = identity.best_installation()
+        auto = prepare_run.handled(identity, status)
+        cause = causes.get(identity.key, "")
+        if (not auto and inst and status.status == offline.EXPIRES and status.launch_again
+                and not cause.startswith(UNCLOSABLE) and lt.can_auto_close(inst.entry)[0]):
+            # Sorted by Prepare only if a launch today would reach past the return date.
+            relaunched = replace(inst.entry, online_launch_at=lt._now_iso())
+            auto = offline.evaluate(relaunched, trip).status != offline.EXPIRES
         return Game(identity.key, identity.canonical_title,
                     _store(inst.entry.launcher if inst else ""),
                     Status(offline.STATUSES.index(status.status)), status.short, status.reason,
-                    prepare_run.handled(identity, status),
+                    auto,
                     status.launch_again and status.status != offline.WONT_WORK,
                     catalog.steam_appid(inst.entry) if inst else "")
 
@@ -242,7 +250,11 @@ class EngineBackend:
         if not games:
             step, count = "scan", 0
         elif launchable:
-            step, count = "prepare", launchable
+            # The count is what Prepare will really start: it skips what it cannot close.
+            startable = [i for i, s in zip(identities, statuses)
+                         if s.launch_again and not causes.get(i.key, "").startswith(UNCLOSABLE)
+                         and lt.can_auto_close(i.best_installation().entry)[0]]
+            step, count = "prepare", len(startable)
         elif any(s.status == offline.LAUNCHED or s.short == "try it offline" for s in statuses):
             step, count = "rehearse", 0
         else:
@@ -250,9 +262,7 @@ class EngineBackend:
             step = "blocked" if count else "ready"
         minutes = None
         if step == "prepare":
-            minutes = _minutes([
-                i.best_installation().entry.name for i, s in zip(identities, statuses)
-                if s.launch_again and not causes.get(i.key, "").startswith(UNCLOSABLE)])
+            minutes = _minutes([i.best_installation().entry.name for i in startable])
         return Trip(trip.return_date, games, step, count, ready_until, minutes)
 
     def steam_root(self) -> str:
