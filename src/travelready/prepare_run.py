@@ -24,6 +24,7 @@ the kind of silent modification the settings engine exists to prevent.
 from __future__ import annotations
 
 import json
+import shutil
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence
 
 from . import environment, history, offline
-from .apppaths import data_file
+from .apppaths import data_dir, data_file
 from .identity import GameIdentity, build_identities
 from .library import GameEntry
 from .preparation import (
@@ -40,10 +41,12 @@ from .preparation import (
 from .launch_tester import (
     STATUS_STOPPED, SequentialQueueState, TestResult, record, run_sequential_queue,
 )
-from .textnorm import atomic_write
+from .textnorm import atomic_write, name_key
 
 RUN_FILE = "prepare_run.json"
 RUN_VERSION = 1
+#: Free space under this is worth a warning before a run.
+LOW_DISK = 2 * 1024 ** 3
 
 STATUS_RUNNING = "running"
 STATUS_COMPLETE = "complete"
@@ -154,8 +157,8 @@ def load_run(path: Optional[Path] = None) -> Optional[PrepareRun]:
         return None
     try:
         run = PrepareRun.from_dict(json.loads(target.read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None                     # damaged, or not the shape a run has
     if run.version != RUN_VERSION:
         # A run recorded by a different version is not resumed: its checks may
         # mean something else now. It is discarded, not misinterpreted.
@@ -358,6 +361,8 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
             record(entry, result)
             _keep(run.unsaved, "history",
                   lambda: history.append_results([result], data_file("history.json")))
+        if on_game:                 # saves the list, before the run calls this game done
+            on_game(entry)
         identity = targets[id(entry)]
         if getattr(result, "status", "") == "PASS" and identity.key not in run.started:
             run.started.append(identity.key)
@@ -375,8 +380,6 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
             run.causes.pop(identity.key, None)
         run.current = ""
         keep()
-        if on_game:
-            on_game(entry)
 
     def starting(entry: GameEntry) -> None:
         identity = targets[id(entry)]
@@ -407,10 +410,9 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
             identity = targets[id(entry)]
             try:
                 return launch(identity, options, note, stop_event, **extra)
-            except Exception as exc:              # one game must not kill a run
+            except Exception as exc:
                 errors[identity.key] = str(exc)
-                note(f"    error: {exc}")
-                return None
+                raise                             # the queue carries on
 
         left = by_key.get(run.current)
         left = left.best_installation() if left else None
@@ -444,7 +446,24 @@ def preflight() -> tuple:
     if not environment.internet_ok():
         blockers.append("There is no working internet connection.")
     if environment.on_charger() is False:
-        warnings.append("Connect the charger: a long run will drain the battery.")
+        left = environment.battery_percent()
+        now = "" if left is None else f"The battery is at {left}%. "
+        warnings.append(f"{now}Connect the charger: a long run will drain the battery.")
+    folder = data_dir()
+    try:
+        free = shutil.disk_usage(folder if folder.is_dir() else folder.anchor).free
+    except OSError:
+        free = None
+    if free is not None and free < LOW_DISK:
+        warnings.append(f"Only {free // 1024 ** 2} MB is free on drive {folder.drive or '/'}. "
+                        "Free some space, or results may not be saved and games may not "
+                        "update.")
+    try:            # the run writes here after every game
+        atomic_write(data_file("write-test.tmp"), "")
+        data_file("write-test.tmp").unlink()
+    except OSError:
+        warnings.append("TravelReady cannot save in its data folder, so this run would not "
+                        "be remembered.")
     if environment.restart_waiting():
         warnings.append("Windows is waiting to restart. Restart first, so it "
                         "does not happen during the run.")
@@ -514,7 +533,7 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> st
         lines += ["", "Needs you:"]
         for cause, games in sorted(groups.items()):
             lines.append(f"  {cause}: {len(games)} game{'s' if len(games) != 1 else ''}")
-            lines += [f"    {name}" for name in sorted(games, key=str.lower)]
+            lines += [f"    {name}" for name in sorted(games, key=name_key)]
 
     trip = offline.Trip.load()
     statuses = [trip_status(i, trip, run.causes.get(i.key, "")) for i in identities]

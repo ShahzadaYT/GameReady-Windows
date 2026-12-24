@@ -9,6 +9,7 @@ import tkinter as tk
 from dataclasses import replace
 from datetime import date
 
+from ..checks import CHECK, NO_SIGN_IN, SIGNED_IN, Checks, StoreCheck
 from .gamepad import GamepadPoller
 from .handheld import HandheldApp
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
@@ -44,25 +45,56 @@ class DemoBackend:
             round_no = i // len(_SAMPLES)
             fresh = reason == "not prepared yet"
             self.games.append(Game(f"g{i}", f"{name} {round_no + 1}" if round_no else name,
-                                   store, status, reason, explanation,
-                                   auto=fresh, to_prepare=fresh))
+                                   store, status, reason, explanation, auto=fresh,
+                                   to_prepare=fresh, appid=str(i + 1) if store == "Steam" else ""))
         self.calls = []
+        self.steam = ""             # a folder laid out like Steam's picture cache
+        self.minutes = None
         self.return_date = date(2027, 1, 14)
         self.presets = {}
         self.default_preset = "balanced"
         self.applied = set()
         self.sources = {"deckverified": True}
+        self.shown = ("name", "", "")
+        self.checks = Checks(
+            (StoreCheck("Steam", 3, SIGNED_IN, "Installed, signed in"),
+             StoreCheck("Epic", 1, CHECK, "Installed. Open Epic and check"),
+             StoreCheck("Xbox", 1, CHECK, "Installed. Open Xbox and check"),
+             StoreCheck("GOG", 1, NO_SIGN_IN, "Its games play without the GOG app")),
+            ("Signal Fox",), (), 3, 5)
 
     def trip(self) -> Trip:
-        waiting = sum(1 for g in self.games if g.reason == "not prepared yet"
-                      or g.status is Status.EXPIRES)
+        waiting = sum(1 for g in self.games if g.auto)
         if waiting:
             step = "prepare"
         elif any(g.status is Status.LAUNCHED for g in self.games):
             step = "rehearse"
         else:
-            step = "ready"
-        return Trip(self.return_date, tuple(self.games), step, waiting, date(2027, 1, 19))
+            waiting = sum(1 for g in self.games if g.status <= Status.EXPIRES)
+            step = "blocked" if waiting else "ready"
+        if not self.games:
+            step = "scan"
+        return Trip(self.return_date, tuple(self.games), step, waiting, date(2027, 1, 19),
+                    self.minutes, self.checks if self.games else None)
+
+    def view(self):
+        return self.shown
+
+    def set_view(self, sort, store, status):
+        self.shown = (sort, store, status)
+
+    def check_again(self):
+        self._record("check_again")
+
+    def problem_report(self):
+        self._record("problem_report")
+
+    def play(self, game_id):
+        self._record("play", game_id)
+        return "Example data: no game was started."
+
+    def steam_root(self):
+        return self.steam
 
     def library(self):
         return tuple(self.games)
@@ -87,14 +119,15 @@ class DemoBackend:
                 can_apply=False)
         else:
             settings = GameSettings(preset, rows, "Estimate, not tested on this game",
-                                    can_apply=not applied, can_undo=applied)
-        return GamePage(game, settings)
+                                    can_apply=not applied, can_undo=applied,
+                                    safety="No anti-cheat found. The file is backed up first.")
+        return GamePage(game, settings, "61 GB" if game.store == "Steam" else "")
 
     def app_settings(self) -> AppSettings:
         return AppSettings(
             "ROG Xbox Ally X",
             (("Steam", "Found"), ("Epic", "Found"), ("Xbox", "Found"), ("EA", "Sign-in needed"),
-             ("Ubisoft", "Found"), ("Battle.net", "Found"), ("GOG", "Not installed")),
+             ("Ubisoft", "Found"), ("Battle.net", "Found"), ("GOG", "Not needed to play")),
             tuple(Source(k, "Deck Verified", v) for k, v in self.sources.items()),
             tuple(Backup(f"b{i}", g.name, f"{22 - i} Dec, 21:0{i}")
                   for i, g in enumerate(self.games[:6])),

@@ -1,0 +1,13 @@
+{
+  "id": "stronghold-crusader-2",
+  "title": "Stronghold Crusader 2",
+  "store_ids": {"steam": "232890"},
+  "config": {
+    "path": "%DOCUMENTS%\\Stronghold Crusader 2\\Profiles\\options.xml",
+    "format": "xml",
+    "keys": {
+      "vsync": {"key": "@vertical_sync", "section": "graphics", "values": {"on": "true", "off": "false"}},
+      "depth_of_field": {"key": "@dof", "section": "graphics", "values": {"on": "true", "off": "false"}}
+    }
+  }
+}

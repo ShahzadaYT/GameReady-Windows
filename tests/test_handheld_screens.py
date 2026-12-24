@@ -58,12 +58,13 @@ def steer(app, key: str) -> None:
 def test_prepare_apply_undo_with_the_controller_only(ui):
     app, backend = ui
     assert app.focused.key == "main"
-    assert app.focused.text == "Prepare 3 games"
+    assert app.focused.text == "Get ready"
     app.press("A")
     assert backend.calls == [("prepare",)]
     assert app.focused.text == "Rehearse offline"
 
     app.press("DPAD_DOWN")
+    app.press("DPAD_DOWN")                          # past the step cards
     assert app.focused.key == "trip"
     app.press("A")                                  # first row: the worst one
     assert app.screen == "game" and app.game_id == "g0"
@@ -200,12 +201,15 @@ def test_150_games_stay_quick_and_the_last_one_opens():
         app.show("games")
         rows = app.item("games")
         app.set_focus(rows)
-        for _ in range(149):
+        cols = rows.layout()["cols"]
+        for _ in range(149 // cols):
             app.press("DPAD_DOWN")
+        for _ in range(149 % cols):
+            app.press("DPAD_RIGHT")
         root.update()
         elapsed = time.perf_counter() - started
         assert rows.index == 149
-        assert len(rows.find_all()) < 100           # only the visible rows are drawn
+        assert len(rows.find_all()) < 100           # only the visible tiles are drawn
         assert elapsed < 5, f"{elapsed:.1f}s for 149 moves"
         app.press("A")
         assert app.screen == "game"
@@ -223,7 +227,7 @@ def _texts(app):
         todo.extend(widget.winfo_children())
         if isinstance(widget, (tk.Label, tk.Button)):
             found.append(widget.cget("text"))
-        elif isinstance(widget, tk.Canvas):
+        elif hasattr(widget, "rows"):
             found += [cell[0] for row in widget.rows for cell in row]
     return found
 
@@ -307,10 +311,10 @@ def test_rows_say_what_the_app_writes_and_what_the_menu_needs(ui):
     app.show("game", "g0")
     table = next(w for w in _walk(app) if getattr(w, "key", "") == "table")
     cells = [[c[0] for c in row] for row in table.rows]
-    assert cells == [["Shadows", "Ultra", "→", "Medium", ""],
-                     ["Ray tracing", "—", "→", "Off", "In game menu"],
-                     ["Textures", "High", "", "High", ""]]
-    assert app.item("apply")
+    assert cells == [["Shadows", "Ultra", "Medium", "Will change"],
+                     ["Ray tracing", "—", "Off", "Set in the game's menu, if it has it"],
+                     ["Textures", "High", "High", "No change"]]
+    assert app.item("apply").text == "Apply 1 change"
 
 
 @pytest.mark.parametrize("row", [dict(applicable=False), dict(changed=False)])
@@ -328,7 +332,7 @@ def test_blocked_game_shows_the_table_under_the_reason(ui):
     app.show("game", "g1")
     table = next(w for w in _walk(app) if getattr(w, "key", "") == "table")
     assert len(table.rows) > 3
-    assert {row[-1][0] for row in table.rows} == {"In game menu"}
+    assert {row[-1][0] for row in table.rows} <= {"Set in the game's menu", "Set in the game's menu, if it has it", "No change"}
     reason = app.backend.game_page("g1").settings.blocked_reason
     assert reason in _texts(app)
 

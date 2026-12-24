@@ -11,39 +11,43 @@ import tkinter as tk
 import os
 import re
 import string
+import threading
 import traceback
 from datetime import date, timedelta
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..apppaths import data_file
 from ..launch_tester import redact
+from ..textnorm import name_key, plain_error
+from .art import ArtCache
 from .gamepad import GamepadPoller
-from .model import NOT_PREPARED, PRESETS, Backend, Game, Status
+from .model import (PRESETS, SORTS, STATUS_GROUPS, Backend, Game, Status, find_games, jump,
+                    ready_count, step_detail, steps, tile_status, trip_line)
 from .theme import THEME, make_card
-from .widgets import BODY, BOLD, RING, TITLE, Button, RowList, label, px, wrapped
+from .tiles import Banner, Tile, TileGrid
+from .widgets import BODY, BOLD, RING, TITLE, Button, Card, RowList, label, px, wrapped
 
 SECTIONS = (("trip", "Trip"), ("games", "Games"), ("settings", "Settings"))
 
-_PILL = {
-    Status.WONT_WORK: (THEME.danger, THEME.danger_bg),
-    Status.NEEDS_YOU: (THEME.warning, THEME.warning_bg),
-    Status.EXPIRES: (THEME.warning, THEME.warning_bg),
-    Status.LAUNCHED: (THEME.accent, THEME.info_bg),
-    Status.PROVEN: (THEME.success, THEME.success_bg),
-}
+_TINT = {"good": THEME.success, "info": THEME.accent, "attention": THEME.warning,
+         "bad": THEME.danger, "plain": THEME.text_primary}
+_STEP = {"done": ("\u2713", THEME.success), "attention": ("!", THEME.warning),
+         "todo": ("\u25cb", THEME.text_secondary), "check": ("?", THEME.accent)}
 
 def _keys(*pairs) -> str:
     return "      ".join(f"{key}  {what}" for key, what in pairs)
 
 
 _HINTS = {
+    "search": _keys(("D-pad", "Move"), ("A", "Type"), ("X", "Delete"), ("Y", "Space"),
+                    ("B", "Show results")),
     "dialog": _keys(("D-pad", "Move"), ("A", "Select"), ("B", "Cancel")),
     "progress": _keys(("A", "Stop")),
 }
 
 _KEYS = {
     "Up": "DPAD_UP", "Down": "DPAD_DOWN", "Left": "DPAD_LEFT", "Right": "DPAD_RIGHT",
-    "Return": "A", "KP_Enter": "A", "Escape": "B", "x": "X", "X": "X",
+    "Return": "A", "KP_Enter": "A", "Escape": "B", "x": "X", "X": "X", "y": "Y", "Y": "Y",
     "Prior": "LB", "Next": "RB",
 }
 
@@ -54,37 +58,31 @@ def _drives() -> List[str]:
     return [f"{d}:\\" for i, d in enumerate(string.ascii_uppercase) if mask >> i & 1]
 
 
+def _listing(folder: str, seconds: float = 0.4) -> Optional[list]:
+    """``(name, path, is a folder)``, or ``None`` when the drive does not answer in time."""
+    found: list = []
+
+    def work() -> None:
+        try:
+            with os.scandir(folder) as entries:
+                found.append(sorted(((e.name, e.path, e.is_dir()) for e in entries),
+                                    key=lambda e: name_key(e[0])))
+        except OSError:
+            found.append([])
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return found[0] if found else None
+
+
 def _day(value) -> str:
     return f"{value.day} {value:%b}"
 
 
-def _pill(game: Game) -> Tuple[str, str]:
-    return (THEME.text_primary, THEME.bg_hover) if game.auto else _PILL[game.status]
-
-
-def summary(games: Sequence[Game]) -> str:
-    """The library in one line, best news first."""
-    counts = [
-        (sum(g.status is Status.PROVEN for g in games), "proven", "proven"),
-        (sum(g.status is Status.LAUNCHED for g in games), "launched online", "launched online"),
-        (sum(g.status is Status.EXPIRES for g in games), "expires too soon", "expire too soon"),
-        (sum(g.status is Status.NEEDS_YOU and not g.auto for g in games),
-         "needs you", "need you"),
-        (sum(g.status is Status.WONT_WORK for g in games), "won't work", "won't work"),
-        (sum(g.auto and g.reason != NOT_PREPARED for g in games),
-         "to launch again", "to launch again"),
-        (sum(g.auto and g.reason == NOT_PREPARED for g in games),
-         "not prepared yet", "not prepared yet"),
-    ]
-    return ", ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n)
-
-
-def game_rows(games: Sequence[Game]):
-    return [
-        ((g.name, THEME.text_primary, None), (g.store, THEME.text_secondary, None),
-         (g.badge, *_pill(g)))
-        for g in games
-    ]
+def game_tile(game: Game) -> Tile:
+    words, icon, tint = tile_status(game)
+    return Tile(game.name, game.store, game.appid, words, icon, _TINT[tint])
 
 
 class HandheldApp(tk.Frame):
@@ -108,6 +106,11 @@ class HandheldApp(tk.Frame):
         self._next: Optional[Callable[[], None]] = None   # the Trip screen's main action
         self._next_text = ""
         self.on_close: Callable[[], None] = lambda: self.winfo_toplevel().destroy()
+        self._links: dict = {}        # (key, direction) -> key, where geometry would guess wrong
+        self.search = ""              # not kept over a restart: games would seem missing
+        self._search_show: Optional[Callable[[str], None]] = None
+        self._compact = False
+        self.art = ArtCache(self, backend.steam_root)
 
         self.top = tk.Frame(self, bg=THEME.bg_sidebar, padx=px(self, 12), pady=px(self, 6))
         self.top.pack(side="top", fill="x")
@@ -119,13 +122,30 @@ class HandheldApp(tk.Frame):
 
         top = self.winfo_toplevel()
         for keysym, button in _KEYS.items():
-            top.bind(f"<KeyPress-{keysym}>", lambda _e, b=button: self.press(b) or "break", add="+")
+            top.bind(f"<KeyPress-{keysym}>",
+                     lambda e, b=button: self._key(b, e.char) or "break", add="+")
+        top.bind("<KeyPress>", self._typed, add="+")
+        top.bind("<KeyPress-BackSpace>", lambda _e: self.press("X") if self._searching() else None,
+                 add="+")
         top.bind("<FocusIn>", self._on_focus_in, add="+")
+        self.bind("<Configure>", self._on_resize)
 
         self.gamepad = gamepad
         self.refresh()
         if gamepad is not None:
             self.after(80, self._poll)
+
+    def _short(self) -> bool:
+        """Too little height for the banner and the roomy summary."""
+        return 1 < self.winfo_height() < px(self, 560)
+
+    def _on_resize(self, _event) -> None:
+        # On a timer: rebuilding from inside a layout pass would destroy what is being built.
+        self.after(30, self._resized)
+
+    def _resized(self) -> None:
+        if self._short() != self._compact:
+            self.refresh()
 
     def _poll(self) -> None:
         try:
@@ -148,10 +168,34 @@ class HandheldApp(tk.Frame):
             pass
         if self._overlay_kind != "progress":        # a run carries on behind its own screen
             self.dialog("Something went wrong",
+                        plain_error(exc) if isinstance(exc, OSError) else
                         "That did not work. The details are in error.log in the data folder.")
+
+    # -- the keyboard ----------------------------------------------------------
+    def _searching(self) -> bool:
+        return self._overlay_kind == "search"
+
+    def _key(self, button: str, char: str) -> None:
+        if self._searching() and button in ("X", "Y"):     # a letter being typed
+            self._search_show(self.search + char.lower())
+        else:
+            self.press(button)
+
+    def _typed(self, event):
+        """Typing into the search, from a keyboard or Windows' touch keyboard."""
+        if not (self._searching() and event.char and event.char.isprintable()):
+            return None
+        self._search_show(self.search + event.char)
+        return "break"
 
     # -- navigation ----------------------------------------------------------
     def press(self, button: str) -> None:
+        if self._searching() and button in ("X", "Y", "B"):
+            if button == "B":
+                self._close_search()
+            else:
+                self._search_show(self.search[:-1] if button == "X" else self.search + " ")
+            return
         if button == "A":
             if self.focused is not None:
                 self.focused.activate()
@@ -168,7 +212,9 @@ class HandheldApp(tk.Frame):
                 self.dialog("Close TravelReady?", "Your list and results are saved.",
                             (("Keep open", None), ("Close", lambda: self.on_close())))
         elif self._overlay is None:
-            if button == "X" and self.screen == "trip":
+            if button == "Y" and self.screen == "games":
+                self._jump()
+            elif button == "X" and self.screen == "trip":
                 if self._next is not None:
                     self._next()
             elif button in ("LB", "RB"):
@@ -184,7 +230,12 @@ class HandheldApp(tk.Frame):
         here = self.focused
         if here is None:
             return
-        if direction in ("up", "down") and here.move(-1 if direction == "up" else 1):
+        if here.step(direction):
+            return
+        link = self._links.get((here.key, direction)) if self._overlay is None else None
+        linked = next((i for i in self._items if i.key == link), None)
+        if linked is not None:
+            self.set_focus(linked)
             return
         self.update_idletasks()
         ax, ay, aw, ah = (here.winfo_rootx(), here.winfo_rooty(),
@@ -247,12 +298,12 @@ class HandheldApp(tk.Frame):
         # Under a dialog the ring stays in the dialog; remember the screen's own place.
         keep = self._before_overlay if self._overlay is not None else focused and focused.key
         for item in self._items:
-            if isinstance(item, RowList) and item.winfo_exists():
+            if isinstance(item, (RowList, TileGrid)) and item.winfo_exists():
                 self._indexes[item.key] = item.index
         for frame in (self.top, self.body):
             for child in frame.winfo_children():
                 child.destroy()
-        self._items = []
+        self._items, self._links, self._compact = [], {}, self._short()
         if self._overlay is None:
             self.focused = None
         self._build_top()
@@ -270,11 +321,16 @@ class HandheldApp(tk.Frame):
         """What the buttons do right now, for the control with the ring."""
         key = getattr(self.focused, "key", "")
         main = self.screen == "trip" and self._next is not None
-        a = ("Open" if isinstance(self.focused, RowList) and self.focused.on_open else
+        opens = isinstance(self.focused, Card) or (
+            getattr(self.focused, "on_open", None) and getattr(self.focused, "tiles", True))
+        a = ("Open" if opens else
              self._next_text if main and key == "main" else "Select")
         pairs = [("D-pad", "Move"), ("A", a)]
         if main and key != "main":
             pairs.append(("X", self._next_text))
+        if self.screen == "games":
+            pairs.append(("Y", {"status": "Next status", "store": "Next store"}.get(
+                self.backend.view()[0], "Next letter")))
         if self.screen == "game":
             pairs.append(("B", "Back"))
         else:
@@ -289,7 +345,7 @@ class HandheldApp(tk.Frame):
         try:
             message = action(*args)
         except Exception as exc:        # a refusal or failure must reach the user, not the console
-            message = f"That did not work: {exc}"
+            message = f"That did not work: {plain_error(exc)}"
         self.refresh()
         if message:
             self.dialog("TravelReady", message)
@@ -311,12 +367,17 @@ class HandheldApp(tk.Frame):
             self._button(self.top, text, lambda k=key: self.show(k), f"tab:{key}",
                          selected=key == here).pack(side="left", padx=(0, px(self, 6)))
         back = self.backend.trip().return_date
-        self._button(self.top, f"Back on {_day(back)}" if back else "Set return date",
-                     self.pick_return_date, "date").pack(side="right")
+        text = "Set return date"
+        if back:
+            days = (back - date.today()).days
+            left = "today" if days == 0 else f"{days} day{'' if days == 1 else 's'}"
+            text = f"Back {_day(back)}, {left}" if days >= 0 else f"Back {_day(back)}"
+        self._button(self.top, text, self.pick_return_date, "date").pack(side="right")
 
     def _build_trip(self):
         trip = self.backend.trip()
-        games = sorted(trip.games, key=lambda g: (g.status, g.name.casefold()))
+        games = sorted(trip.games, key=lambda g: (g.status, name_key(g.name)))
+        compact = self._compact
         many = "" if trip.count == 1 else "s"
         hint = ""
         if trip.next_step == "scan":
@@ -328,7 +389,7 @@ class HandheldApp(tk.Frame):
             if first:
                 command = lambda: self.show("game", first.id)
         elif trip.next_step == "prepare":
-            text = f"Prepare {trip.count} game{many}"
+            text = "Get ready"
             command = lambda: self._run(self.backend.prepare)
         elif trip.next_step == "rehearse":
             text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, None)
@@ -336,46 +397,229 @@ class HandheldApp(tk.Frame):
             text = f"Ready until {_day(trip.ready_until)}" if trip.ready_until else "Ready"
             command = None          # nothing to do, so nothing that looks like a button
         self._next, self._next_text = command, hint or text
+
+        card = make_card(self.body, pad=px(self, 8 if compact else 14))
+        card.configure(highlightcolor=THEME.border)
+        card.pack(fill="x")
+        card.columnconfigure(0, weight=1)
+        many_all = "" if len(games) == 1 else "s"
+        headline = f"{ready_count(games)} of {len(games)} game{many_all} ready"
+        head = tk.Frame(card, bg=THEME.bg_surface)
+        head.grid(row=0, column=0, sticky="ew")
+        label(head, headline if games else "No games yet", font=TITLE).pack(side="left")
+        self._ready_bar(card, ready_count(games) / max(1, len(games))).grid(
+            row=1, column=0, sticky="ew", pady=px(self, 2 if compact else 6))
+        wrapped(card, trip_line(trip), fg=THEME.text_secondary).grid(row=2, column=0, sticky="ew")
         if command:
-            main = self._button(self.body, text, command, "main", primary=True, height=64)
+            main = self._button(card, text, command, "main", primary=True,
+                                height=46 if compact else 64)
+            main.configure(width=max(main.winfo_reqwidth(), px(self, 220)))
+        else:           # nothing to do, so nothing that looks like a button
+            main = label(card, text, font=TITLE, fg=THEME.success)
+        main.grid(row=0, column=1, rowspan=3, padx=(px(self, 16), 0))
+
+        row = tk.Frame(self.body, bg=THEME.bg_root)
+        row.pack(fill="x", pady=(px(self, 6 if compact else 10), px(self, 2)))
+        for column, step in enumerate(steps(trip)):
+            mark, colour = _STEP[step.state]
+            box = Card(row, f"{mark}  {step.title}", step.detail, colour,
+                       lambda n=column: self.open_step(n), key=f"step:{column}",
+                       pad=px(self, 2 if compact else 6))
+            self._items.append(box)
+            box.grid(row=0, column=column, sticky="nsew", padx=(px(self, 4) if column else 0, 0))
+            row.columnconfigure(column, weight=1, uniform="step")
+
+        # A short window has no line to spare: the name goes beside the headline.
+        focused = wrapped(head if compact else self.body, "", fg=THEME.text_secondary)
+        if games and compact:
+            focused.pack(side="left", fill="x", expand=True, padx=(px(self, 16), 0))
+        elif games:
+            focused.pack(fill="x")
+        grid = self._game_grid(games, "trip")
+        if games:                       # a tile cuts a long name; here it is whole
+            grid.on_select = lambda: focused.configure(text=games[grid.index].name)
+            grid.on_select()
+        if command:
+            for above in ("tab:trip", "tab:games", "tab:settings", "date"):
+                self._links[above, "down"] = "main"
+            self._links.update({("main", "down"): "step:3", ("step:3", "up"): "main"})
+        return main if command else grid
+
+    def open_step(self, index: int) -> None:
+        self.set_focus(self.item(f"step:{index}"))      # a tap does not move the ring
+        detail = step_detail(index, self.backend.trip())
+        buttons = [("Close", None)]
+        if detail.action == "check":
+            buttons.append(("Check again", lambda: self._run(self.backend.check_again)))
+        elif detail.action == "prepare":
+            buttons.append(("Get ready", lambda: self._run(self.backend.prepare)))
+        elif detail.action == "rehearse":
+            buttons.append(("Rehearse offline", lambda: self._run(self.backend.rehearse, None)))
+        if detail.rows:
+            self.choose(detail.title, detail.rows, columns=(0.0, 0.58), message=detail.message,
+                        buttons=buttons)
         else:
-            main = label(self.body, text, font=TITLE, fg=THEME.success, anchor="center",
-                         pady=px(self, 10))
-        main.pack(fill="x")
-        label(self.body, summary(games), fg=THEME.text_secondary).pack(
-            fill="x", pady=px(self, 6))
-        listed = self._game_list(games, "trip")
-        return main if command else listed
+            self.dialog(detail.title, detail.message, buttons)
+
+    def _ready_bar(self, parent: tk.Misc, fraction: float) -> tk.Canvas:
+        bar = tk.Canvas(parent, height=px(self, 8), width=1, bg=THEME.bg_surface_alt,
+                        highlightthickness=0, takefocus=0)
+
+        def draw(event) -> None:
+            bar.delete("all")
+            bar.create_rectangle(0, 0, round(event.width * fraction), event.height,
+                                 fill=THEME.success, width=0)
+
+        bar.bind("<Configure>", draw)
+        return bar
 
     def menu(self, title: str, where: str, game_id: Optional[str] = None) -> None:
         actions = list(self.backend.actions(where, game_id))
         self.choose(title, [(text,) for text, _ in actions], columns=(0.0,),
                     on_pick=lambda i: actions[i][1](), buttons=(("Cancel", None),))
 
+    def _games(self) -> List[Game]:
+        sort, store, status = self.backend.view()
+        return find_games(self.backend.library(), self.search, sort, store, status)
+
     def _build_games(self):
-        games = sorted(self.backend.library(), key=lambda g: g.name.casefold())
+        sort, store, status = self.backend.view()
+        total = len(self.backend.library())
+        games = self._games()
         head = tk.Frame(self.body, bg=THEME.bg_root)
         head.pack(fill="x", pady=(0, px(self, 6)))
-        label(head, f"{len(games)} games", fg=THEME.text_secondary).pack(side="left")
-        self._button(head, "Add or manage", lambda: self.menu("Games", "games"),
-                     "manage").pack(side="right")
-        self._button(head, "Scan for games", lambda: self._run(self.backend.scan),
-                     "scan").pack(side="right", padx=px(self, 6))
-        return self._game_list(games, "games")
+        right: list = []
+        chosen = [c for c in (store, status) if c]
+        text = self.search if len(self.search) <= 10 else self.search[:9] + "\u2026"
+        for words, command, key in (
+            ("Add or manage", lambda: self.menu("Games", "games"), "manage"),
+            ("Scan", lambda: self._run(self.backend.scan), "scan"),
+            (f"Show: {' + '.join(chosen) or 'All'}", self.pick_filter, "filter"),
+            (f"Sort: {dict(SORTS).get(sort, 'Name')}", self.pick_sort, "sort"),
+            (f"Search: {text}" if self.search else "Search", self.search_games, "search"),
+        ):
+            button = self._button(head, words, command, key, selected=bool(
+                (key == "filter" and chosen) or (key == "search" and self.search)))
+            button.pack(side="right", padx=(px(self, 6), 0))
+            right.append(button)
+        count = f"{len(games)} game{'' if len(games) == 1 else 's'}"
+        if len(games) != total:
+            count = f"{len(games)} of {total}"
+        shown = wrapped(head, count, fg=THEME.text_secondary)
+        shown.pack(side="left", fill="x", expand=True)
+        grid = self._game_grid(games, "games", dense=True,
+                               empty="No games match. Change Search or Show." if total
+                               else "No games yet. Press Scan.")
 
-    def _game_list(self, games: Sequence[Game], key: str) -> RowList:
-        widget = self._list(
-            self.body, game_rows(games), key, columns=(0.0, 0.44, 0.58),
-            on_open=lambda i: self.show("game", games[i].id),
-            empty="No games yet. Press Scan for games.",
-        )
+        def name() -> None:             # a tile cuts a long name; here it is whole
+            line.configure(text=games[grid.index].name)
+
+        line = wrapped(self.body, "", fg=THEME.text_secondary)
+        if games:
+            line.pack(before=grid, fill="x")
+            grid.on_select = name
+            name()
+        return grid if games else right[-1]
+
+    def _jump(self) -> None:
+        grid = next(i for i in self._items if i.key == "games")
+        if grid.tiles:
+            grid.select(jump(self._games(), grid.index, self.backend.view()[0]))
+            self.set_focus(grid)
+
+    def _first_game(self) -> None:
+        """A changed list starts at its top; the next rebuild reads this."""
+        self._indexes["games"] = 0
+        for item in self._items:
+            if item.key == "games" and isinstance(item, TileGrid):
+                item.index = 0
+
+    def _view(self, sort: str, store: str, status: str) -> None:
+        self._first_game()
+        self.backend.set_view(sort, store, status)
+
+    def pick_sort(self) -> None:
+        sort, store, status = self.backend.view()
+        self.choose("Sort games by",
+                    [(f"\u2713 {text}" if key == sort else text,) for key, text in SORTS],
+                    columns=(0.0,), buttons=(("Cancel", None),),
+                    on_pick=lambda i: self._view(SORTS[i][0], store, status))
+
+    def pick_filter(self) -> None:
+        sort, store, status = self.backend.view()
+        games = self.backend.library()
+        choices = [("Show every game", ("", ""))]
+        choices += [(f"Store: {name}", (name, status))
+                    for name in sorted({g.store for g in games} | ({store} - {""}))]
+        choices += [(f"Status: {name}", (store, name)) for name in STATUS_GROUPS]
+        ticked = {f"Store: {store}", f"Status: {status}"}
+        self.choose("Show which games?",
+                    [(f"\u2713 {text}" if text in ticked else text,) for text, _ in choices],
+                    columns=(0.0,), buttons=(("Cancel", None),),
+                    on_pick=lambda i: self._view(sort, *choices[i][1]))
+
+    def search_games(self) -> None:
+        """Type a name with the D-pad, touch or a keyboard; results are counted live."""
+        card = self._open_overlay("search", "Search by name", height=0.94)
+        names = [g.name for g in self.backend.library()]
+        shown = label(card, "", font=TITLE)
+        shown.pack(fill="x")
+        found = wrapped(card, "", fg=THEME.text_secondary)
+        found.pack(fill="x", pady=(0, px(self, 6)))
+
+        def show(text: str) -> None:
+            if text[:60] != self.search:
+                self.search = text[:60]
+                self._first_game()
+            matches = find_games([Game(n, n, "", Status.PROVEN) for n in names], self.search)
+            shown.configure(text=(self.search or "Type a name") + " \u258f")
+            found.configure(text=f"{len(matches)} match: "
+                            + ",  ".join(g.name for g in matches[:3]) if self.search
+                            else f"{len(names)} games")
+
+        def clear() -> None:
+            show("")
+
+        self._search_show = show
+        keys = tk.Frame(card, bg=THEME.bg_surface)
+        keys.pack(fill="both", expand=True)
+        letters = list(string.ascii_uppercase + string.digits)
+        for number, char in enumerate(letters):
+            row, column = divmod(number, 9)
+            key = Button(keys, char, lambda c=char: show(self.search + c.lower()),
+                         key=f"type:{char}", height=30)
+            key.grid(row=row, column=column, sticky="nsew")
+            keys.columnconfigure(column, weight=1, uniform="key")
+            keys.rowconfigure(row, weight=1, uniform="key")
+            self._overlay_items.append(key)
+        self._overlay_buttons(card, (("Space", lambda: show(self.search + " ")),
+                                     ("Delete", lambda: show(self.search[:-1])),
+                                     ("Clear", clear),
+                                     ("Show results", self._close_search)))
+        show(self.search)
+        self.set_focus(self._overlay_items[0])
+
+    def _close_search(self) -> None:
+        self._search_show = None
+        self._close_overlay()
+        self.refresh()
+        grid = next((i for i in self._items if i.key == "games" and i.tiles), None)
+        if grid is not None:
+            self.set_focus(grid)
+
+    def _game_grid(self, games: Sequence[Game], key: str, **kw) -> TileGrid:
+        widget = TileGrid(self.body, [game_tile(g) for g in games], key=key, art=self.art,
+                          index=self._indexes.get(key, 0), **kw,
+                          on_open=lambda i: self.show("game", games[i].id))
+        self._items.append(widget)
         widget.pack(fill="both", expand=True)
         return widget
 
-    def _card(self, parent, title: str) -> tk.Frame:
-        card = make_card(parent, pad=px(self, 12))
+    def _card(self, parent, title: str, pad: int = 12) -> tk.Frame:
+        card = make_card(parent, pad=px(self, pad))
         card.configure(highlightcolor=THEME.border)     # only controls show focus
-        label(card, title, font=BOLD).pack(fill="x", pady=(0, px(self, 6)))
+        if title:
+            label(card, title, font=BOLD).pack(fill="x", pady=(0, px(self, 6)))
         return card
 
     def _presets(self, parent, selected: str, command: Callable[[str], None]) -> None:
@@ -395,60 +639,95 @@ class HandheldApp(tk.Frame):
             self.screen = "games"
             return self._build_games()
         game, settings = page.game, page.settings
-        head = tk.Frame(self.body, bg=THEME.bg_root)
-        head.pack(fill="x", pady=(0, px(self, 8)))
-        label(head, game.name, font=TITLE).pack(side="left")
-        label(head, game.store, fg=THEME.text_secondary).pack(side="left", padx=px(self, 12))
-        more = self._button(head, "More", lambda: self.menu(game.name, "game", game.id), "more")
-        more.pack(side="right")
-
-        cards = tk.Frame(self.body, bg=THEME.bg_root)
-        cards.pack(fill="both", expand=True)
-        cards.rowconfigure(0, weight=1)
-        cards.columnconfigure(0, weight=2, uniform="card")
-        cards.columnconfigure(1, weight=3, uniform="card")
-
-        offline = self._card(cards, "Offline")
-        offline.grid(row=0, column=0, sticky="nsew", padx=(0, px(self, 6)))
-        fg, bg = _pill(game)
-        wrapped(offline, game.badge, fg=fg, bg=bg, font=BOLD, padx=px(self, 8),
-                pady=px(self, 4)).pack(fill="x")
-        wrapped(offline, game.explanation or game.reason).pack(fill="x", pady=px(self, 10))
+        compact = self._compact
+        words, icon, tint = tile_status(game)
+        line = "  \u00b7  ".join(filter(None, (game.store, page.size, f"{icon} {words[0]}")))
         if game.to_prepare:             # a rehearsal of it could only say nothing was done
             text, command = "Prepare this game", lambda: self._run(self.backend.prepare, game.id)
         else:
             text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, game.id)
-        rehearse = self._button(offline, text, command, "rehearse")
-        rehearse.pack(fill="x", side="bottom")
 
-        card = self._card(cards, "Settings")
-        card.grid(row=0, column=1, sticky="nsew", padx=(px(self, 6), 0))
+        if not compact:
+            height = self.winfo_height()
+            tall = (min(max(height // 5, px(self, 90)), px(self, 170)) if height > 1
+                    else px(self, 140))
+            Banner(self.body, game.name, line, game.appid, self.art, tall).pack(
+                fill="x")
+        head = tk.Frame(self.body, bg=THEME.bg_root)
+        head.pack(fill="x", pady=px(self, 2 if compact else 6))
+        play = self._button(head, "\u25b6  Play", lambda: self._run(self.backend.play, game.id),
+                            "play", primary=True)
+        rehearse = self._button(head, text, command, "rehearse")
+        more = self._button(head, "More", lambda: self.menu(game.name, "game", game.id), "more")
+        why = game.explanation or game.reason
+        if compact:
+            more.pack(side="right")
+            rehearse.pack(side="right", padx=px(self, 6))
+            play.pack(side="right")
+            wrapped(head, f"{game.name}\n{line}", font=BOLD).pack(
+                side="left", fill="x", expand=True)
+        else:
+            play.pack(side="left")
+            rehearse.pack(side="left", padx=px(self, 6))
+            more.pack(side="right")
+            wrapped(head, why, fg=_TINT[tint]).pack(side="left", fill="x", expand=True,
+                                                    padx=px(self, 8))
+
+        card = make_card(self.body, pad=px(self, 4 if compact else 10))
+        card.configure(highlightcolor=THEME.border)
+        card.pack(fill="both", expand=True)
         self._presets(card, settings.preset,
                       lambda k: self._run(self.backend.select_preset, game.id, k))
         actions = tk.Frame(card, bg=THEME.bg_surface)
         actions.pack(side="bottom", fill="x")
         blocked = bool(settings.blocked_reason)
         apply = settings.writes_something
+        noted = apply and bool(settings.safety)     # said beside Apply, on the same line
         if apply:
-            self._button(actions, "Apply", lambda: self._run(self.backend.apply, game.id), "apply",
-                         primary=True).pack(side="left", fill="x", expand=True)
+            changes = sum(r.applicable and r.changed for r in settings.rows)
+            self._button(actions, f"Apply {changes} change{'' if changes == 1 else 's'}",
+                         lambda: self._run(self.backend.apply, game.id), "apply",
+                         primary=True).pack(side="left", fill="x", expand=not noted)
         if settings.can_undo:
-            self._button(actions, "Undo", lambda: self._run(self.backend.undo, game.id),
+            def undo() -> None:
+                self._run(self.backend.undo, game.id)
+
+            ask = (lambda: self.dialog("Undo?", settings.undo_warning,
+                                       (("Cancel", None), ("Undo", undo))))
+            self._button(actions, "Undo", ask if settings.undo_warning else undo,
                          "undo").pack(side="left", fill="x", expand=not apply,
                                       padx=(px(self, 6), 0))
+        if noted:
+            wrapped(actions, settings.safety, fg=THEME.text_secondary).pack(
+                side="left", fill="x", expand=True, padx=(px(self, 10), 0))
         notes = [text for text in (settings.advice, settings.source) if text]
-        shown = [wrapped(card, text, fg=THEME.text_secondary) for text in notes]
+        shown = [] if compact else [wrapped(card, text, fg=THEME.text_secondary)
+                                    for text in notes]
         for note in shown:
             note.pack(side="bottom", fill="x", pady=px(self, 2))
+        status = None
+        if settings.status:
+            status = wrapped(card, settings.status, font=BOLD)
+            status.pack(fill="x", pady=(px(self, 8), 0))
         if blocked:
             wrapped(card, settings.blocked_reason, fg=THEME.warning, font=BOLD).pack(
                 fill="x", pady=(px(self, 8), 0))
         table = self._settings_table(card, settings, blocked)
-        if notes and table.winfo_height() < 3 * table.row_h:     # short screen: rows come first
+        cramped = (notes or status) and table.winfo_height() < 3 * table.row_h  # rows come first
+        if cramped:
             for note in shown:
                 note.pack_forget()
-            self._button(head, "Notes", lambda: self.dialog("Notes", "\n\n".join(notes)),
-                         "notes").pack(side="right", padx=px(self, 6))
+            self.update_idletasks()
+            if status and table.winfo_height() < 3 * table.row_h:
+                status.pack_forget()
+                notes.insert(0, settings.status)
+        if compact and why:
+            notes.insert(0, why)
+        if (cramped or compact) and notes:
+            button = self._button(head, "Notes",
+                                  lambda: self.dialog("Notes", "\n\n".join(notes)), "notes")
+            # Before the words between the buttons, which take what is left.
+            button.pack(side="right", padx=px(self, 6), before=head.pack_slaves()[-1])
             self.update_idletasks()
             if table.overflows and table not in self._items:
                 table.configure(takefocus=1)
@@ -459,22 +738,27 @@ class HandheldApp(tk.Frame):
         muted = THEME.text_secondary
         known = any(r.current is not None for r in settings.rows)
         # Nothing read from the game: no column of dashes, more room for the rest.
-        keep = (0, 1, 2, 3, 4) if known else (0, 3, 4)
-        columns = (0.0, 0.34, 0.50, 0.56, 0.74) if known else (0.0, 0.42, 0.68)
-        titles = ("Setting", "Current", "", "New", "")
+        keep = (0, 1, 2, 3) if known else (0, 2, 3)
+        columns = (0.0, 0.34, 0.50, 0.66) if known else (0.0, 0.42, 0.66)
+        titles = ("Setting", "Now", "New", "")
         header = RowList(card, [tuple((titles[i], muted, None) for i in keep)],
                          columns=columns, key="table-head", height=28)
         header.configure(takefocus=0, height=header.row_h + 2 * RING)
         header.pack(fill="x", pady=(px(self, 8), 0))
         rows = []
         for r in settings.rows:
-            menu = blocked or not r.applicable
+            will = r.applicable and r.changed and not blocked
+            text = THEME.text_primary if will else muted
+            mark = (("Will change", THEME.accent, None) if will else
+                    ("No change", muted, None) if not r.changed else
+                    # A value read from the file proves the game has the setting.
+                    ("Set in the game's menu" if r.current is not None else
+                     "Set in the game's menu, if it has it", THEME.warning, None))
             cells = (
-                (r.name, THEME.text_primary, None),
+                (r.name, text, None),
                 (r.current if r.current is not None else "\u2014", muted, None),
-                ("\u2192" if r.changed else "", muted, None),
-                (r.new, THEME.text_primary, None),
-                ("In game menu" if menu else "", THEME.warning, None),
+                (r.new, text, None),
+                mark,
             )
             rows.append(tuple(cells[i] for i in keep))
         table = RowList(card, rows, columns=columns, key="table", height=28,
@@ -500,29 +784,41 @@ class HandheldApp(tk.Frame):
         right = tk.Frame(columns, bg=THEME.bg_root)
         right.grid(row=0, column=1, sticky="nsew", padx=(px(self, 6), 0))
 
-        device = self._card(left, "Device")
-        device.pack(fill="x", pady=(0, px(self, 8)))
-        wrapped(device, data.device).pack(fill="x")
+        # On a low screen the cards close up, so the buttons under them stay in view.
+        pad, gap = (6, 4) if self._compact else (12, 8)
+        device = self._card(left, "" if self._compact else "Device", pad)
+        device.pack(fill="x", pady=(0, px(self, gap)))
+        wrapped(device, f"Device: {data.device}" if self._compact else data.device).pack(fill="x")
 
-        launchers = self._card(left, "Launchers")
-        launchers.pack(fill="x", pady=(0, px(self, 8)))
+        launchers = self._card(left, "Launchers", pad)
+        launchers.pack(fill="x", pady=(0, px(self, gap)))
         grid = tk.Frame(launchers, bg=THEME.bg_surface)
         grid.pack(fill="x")
         grid.columnconfigure((0, 1), weight=1, uniform="store")
         for index, (name, state) in enumerate(data.launchers):
             label(grid, f"{name}: {state}").grid(row=index // 2, column=index % 2, sticky="w")
 
-        sources = self._card(left, "Settings sources")
+        if self._compact:
+            sources = tk.Frame(left, bg=THEME.bg_root)
+        else:
+            sources = self._card(left, "Settings sources", pad)
         sources.pack(fill="x")
         for source in data.sources:
             self._button(
-                sources, f"{source.name}: {'On' if source.enabled else 'Off'}",
+                sources, f"{'Settings from ' if self._compact else ''}"
+                f"{source.name}: {'On' if source.enabled else 'Off'}",
                 lambda s=source: self._run(self.backend.set_source, s.id, not s.enabled),
                 f"source:{source.id}",
             ).pack(fill="x", pady=1)
-        self._button(left, "Trip tools and diagnostics",
-                     lambda: self.menu("Trip tools", "tools"), "tools").pack(
-            fill="x", pady=(px(self, 8), 0))
+        tools = tk.Frame(left, bg=THEME.bg_root)
+        tools.pack(fill="x", pady=(px(self, gap), 0))
+        tools.columnconfigure((0, 1), weight=1, uniform="tool")
+        self._button(tools, "Tools and diagnostics",
+                     lambda: self.menu("Trip tools", "tools"), "tools").grid(
+            row=0, column=0, sticky="ew")
+        self._button(tools, "Save a problem report",
+                     lambda: self._run(self.backend.problem_report), "report").grid(
+            row=0, column=1, sticky="ew", padx=(px(self, 6), 0))
 
         preset = self._card(right, "Default preset for the whole library")
         preset.pack(fill="x", pady=(0, px(self, 8)))
@@ -703,16 +999,16 @@ class HandheldApp(tk.Frame):
         """Pick a folder, or with ``suffixes`` a file, without a mouse or keyboard."""
         folder = start
         if folder:
-            try:
-                entries = sorted(os.scandir(folder), key=lambda e: e.name.lower())
-            except OSError:
-                entries = []
+            entries = _listing(folder)
+            if entries is None:
+                self.dialog("This drive is not answering",
+                            "Check that it is connected, then try again.")
+                return
             parent = os.path.dirname(folder)
             choices = [(".. up one level", "" if parent == folder else parent, True)]
-            choices += [(e.name + os.sep, e.path, True) for e in entries if e.is_dir()]
-            choices += [(e.name, e.path, False) for e in entries
-                        if e.is_file() and e.name.lower().endswith(tuple(suffixes))
-                        and suffixes]
+            choices += [(name + os.sep, path, True) for name, path, is_dir in entries if is_dir]
+            choices += [(name, path, False) for name, path, is_dir in entries
+                        if not is_dir and suffixes and name.lower().endswith(tuple(suffixes))]
         else:
             roots = [os.path.expanduser("~")] + (_drives() if os.name == "nt" else ["/"])
             choices = [(r, r, True) for r in roots]

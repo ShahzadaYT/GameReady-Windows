@@ -27,6 +27,10 @@ src/travelready/
   cli.py                    command-line interface
   gui_app.py                starts the window
   ui/                       the three screens (Trip, Games, Settings) and controller input
+    handheld.py             builds the screens and moves focus
+    tiles.py                the game tile grid and the game page's banner
+    art.py                  Steam's cover pictures, decoded by Windows on a worker thread
+    model.py                what the screens are given, and the Trip numbers
   optimiser/
     catalog.py              one JSON file per game, three presets, one choice of source
     deckverified.py         fetch and read Deck Verified reports
@@ -36,6 +40,31 @@ src/travelready/
     transaction.py          the only module that writes a game's file
     data/games/             the per-game files
 ```
+
+## Checks and the problem report
+
+`checks.py` answers what can be told without starting a store or reading a
+password, token or cookie: whether a store is installed, whether Steam is signed
+in, and which Steam games have an update waiting (`appmanifest_*.acf`). It never
+keeps an account name. `report.py` builds the problem report: redacted text
+only, shown before it is saved, and never sent.
+
+## Pictures and Play
+
+`ui/art.py` reads cover pictures from Steam's own
+`appcache/librarycache/<appid>/` folder, directly or one folder down. Tk cannot
+read JPEG, so GDI+ (through `ctypes`, no extra package) decodes and scales them.
+One worker thread does the file and decoding work, only for tiles on or near the
+screen; the cache of finished pictures is bounded. A file over 10 MB or 24
+million pixels, or one that does not decode, gives the coloured tile instead.
+
+**Play** (`launch_tester.start_for_player`) uses the same launch route and
+target checks as preparing, and nothing else: nothing is watched, closed or
+recorded, so it can never make a game prepared or proven.
+
+The time estimate on Trip is the sum of how long each game's last recorded run
+took (`history.json`); a game with none counts as the middle one, and with no
+history there is no estimate.
 
 ## Device identity and evidence
 
@@ -170,9 +199,20 @@ asserts this on the syntax tree.
 preset in the game's own file tested on this chip class, a Deck Verified report
 from the same or a slower chip, then an estimate, labelled as one. Only keys
 listed in the game's file under `optimiser/data/games/` can be written, and only
-through `transaction.py`. No shipped file lists a key yet, so today every preset
-is advice to set in the game's menu. `travelready catalog check` validates the
-files.
+through `transaction.py`. Two shipped files list keys (ACE COMBAT 7 and
+Stronghold Crusader 2), and only on/off switches: what the numbers in those
+files mean is not known, so quality levels and the frame cap stay advice for the
+game's menu. Adding a proven key is a change to the game's file only, if its
+setting name already exists in `optimiser/vocab.py`. `travelready catalog check`
+validates the files.
+
+A game file's path starts with `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`
+or `%DOCUMENTS%`. Documents is asked of Windows (it may be redirected to
+OneDrive); if Windows gives no answer, the file counts as not found. A link
+below any of these roots is not followed.
+
+The transaction log records what each apply wrote and the file's hash, which is
+how the game page tells that a game has since rewritten its file.
 
 `tests/test_readonly.py` proves that looking at a game's settings writes
 nothing, by byte-level snapshot and by a guard that fails any write-mode

@@ -40,6 +40,8 @@ from typing import Dict, Iterable, List, Optional, Sequence
 IS_WINDOWS = sys.platform.startswith("win")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000) if IS_WINDOWS else 0
 _TIMEOUT = 30
+#: The most one query counts as work; past this the PC slept in the middle of it.
+_QUERY_AT_MOST = 3 * _TIMEOUT
 
 #: Image names TravelReady will never terminate, under any circumstance.
 #: Anti-cheat, anti-tamper, DRM and launcher authentication components.
@@ -147,6 +149,8 @@ class ProcessTable:
     """
 
     is_incomplete: bool = False
+    #: Seconds spent so far waiting for Windows to answer.
+    query_seconds: float = 0.0
 
     # -- to implement ------------------------------------------------------
 
@@ -435,6 +439,7 @@ class WindowsProcessTable(ProcessTable):
         now = time.time()
         if self._cache and (now - self._cache_at) < self._cache_ttl:
             return self._cache
+        began = time.monotonic()
         if "_snapshot_cim" in self.__dict__:
             rows, win32_ok = [], False
         else:
@@ -455,8 +460,12 @@ class WindowsProcessTable(ProcessTable):
                 self.is_incomplete = False
         else:
             self.is_incomplete = False
+        self._waited(began)
         self._cache, self._cache_at = rows, now
         return rows
+
+    def _waited(self, began: float) -> None:
+        self.query_seconds += min(time.monotonic() - began, _QUERY_AT_MOST)
 
     def _snapshot_win32(self) -> tuple[List[ProcInfo], bool]:
         """Fast read-only Win32 Toolhelp32 snapshot (pid, ppid, name, exe_path)."""
@@ -625,7 +634,9 @@ class WindowsProcessTable(ProcessTable):
         cmd = ["taskkill", "/PID", str(pid)]
         if force:
             cmd.insert(1, "/F")
+        began = time.monotonic()
         self._run(cmd, timeout=15)
+        self._waited(began)
         self.invalidate()
         return not self.alive(pid)
 

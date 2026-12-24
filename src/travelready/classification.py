@@ -36,7 +36,9 @@ excluded instead of wondering where their game went.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import threading
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -45,7 +47,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .apppaths import data_file
-from .textnorm import as_path, fold, leaf, path_components
+from .textnorm import as_path, fold, leaf, name_key, path_components
 
 GAME = "GAME"
 APPLICATION = "APPLICATION"
@@ -487,6 +489,9 @@ def game_files_evidence(exe_path: str) -> str:
     """
     if not exe_path or "://" in exe_path or exe_path.lower().startswith("shell:"):
         return ""
+    drive = ntpath.splitdrive(exe_path)[0]
+    if _is_network(drive) and not _answers(drive):
+        return ""
     folder = as_path(exe_path).parent
     for _ in range(3):
         parts = path_components(str(folder))
@@ -497,6 +502,35 @@ def game_files_evidence(exe_path: str) -> str:
             return found
         folder = folder.parent
     return ""
+
+
+def _is_network(drive: str) -> bool:
+    if drive.startswith(("\\\\", "//")):
+        return True
+    if os.name != "nt" or not drive:
+        return False
+    import ctypes
+
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4     # DRIVE_REMOTE
+
+
+@lru_cache(maxsize=64)
+def _answers(drive: str, seconds: float = 0.3) -> bool:
+    """Whether a network drive answers at once. An offline share can hold a
+    listing for half a minute, and classification runs on the screens' thread."""
+    found = []
+
+    def ask() -> None:
+        try:
+            os.stat(drive + "\\")
+            found.append(True)
+        except OSError:
+            pass
+
+    worker = threading.Thread(target=ask, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return bool(found)
 
 
 @lru_cache(maxsize=2048)
@@ -562,6 +596,7 @@ def package_is_game(app_id: str) -> Optional[bool]:
 def clear_evidence_cache() -> None:
     """Forget cached folder listings, so the next classification looks again."""
     _folder_evidence.cache_clear()
+    _answers.cache_clear()
     getattr(package_folder, "cache_clear", lambda: None)()
 
 
@@ -629,7 +664,7 @@ def classification_report(entries: Sequence) -> str:
         if counts.get(category):
             lines.append(f"  {category:<20}{counts[category]:>4}")
     lines += ["", "Excluded from the game count:", "-" * 58]
-    for entry, result in sorted(rows, key=lambda r: (r[1].category, r[0].name.lower())):
+    for entry, result in sorted(rows, key=lambda r: (r[1].category, name_key(r[0].name))):
         if result.is_game:
             continue
         lines.append(f"  {entry.name[:40]:<42}{result.category}")
@@ -641,7 +676,7 @@ def classification_report(entries: Sequence) -> str:
     flagged = [(e, r) for e, r in rows if r.is_game and r.warning]
     if flagged:
         lines += ["", "Games with a problem recorded:", "-" * 58]
-        for entry, result in sorted(flagged, key=lambda r: r[0].name.lower()):
+        for entry, result in sorted(flagged, key=lambda r: name_key(r[0].name)):
             lines.append(f"  {entry.name[:40]:<42}")
             lines.append(f"      {result.warning}")
     return "\n".join(lines)

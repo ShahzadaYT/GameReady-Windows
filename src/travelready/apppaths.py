@@ -9,6 +9,7 @@ configuration file the user has explicitly approved.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
 from pathlib import Path
@@ -53,6 +54,29 @@ def data_file(name: str) -> Path:
 def backups_dir() -> Path:
     """Directory holding game-configuration backups."""
     return data_subdir("backups")
+
+
+def mutex_name() -> str:
+    """The name the window holds while it uses this data folder."""
+    folder = os.path.normcase(str(data_dir())).encode("utf-8")
+    return "Local\\TravelReady-" + hashlib.sha1(folder).hexdigest()
+
+
+def window_open() -> bool:
+    """Whether the window is using this data folder. Takes nothing."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenMutexW.restype = wintypes.HANDLE
+    kernel32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = kernel32.OpenMutexW(0x00100000, False, mutex_name())       # SYNCHRONIZE
+    if handle:
+        kernel32.CloseHandle(handle)
+    return bool(handle)
 
 
 def resource_dir() -> Path:

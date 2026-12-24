@@ -12,30 +12,36 @@ import re
 import queue
 import threading
 import webbrowser
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
-from .. import (__version__, appstate, classification, device as device_mod,
-                discovery, doctor, environment, launch_tester as lt, launchers, offline,
-                prepare_run, tasks)
+from .. import (__version__, appstate, checks, classification, device as device_mod,
+                discovery, doctor, environment, history, launch_tester as lt, launchers, offline,
+                prepare_run, report, tasks)
 from ..apppaths import data_dir, data_file
 from ..library import (LIBRARY_FILE, SCAN_FOLDERS_FILE, VERIFY_AUTO, GameEntry, export_games,
                        import_games, load_library, load_scan_folders, merge_library_updates,
                        save_library)
 from ..optimiser import catalog, transaction as tx
 from ..preferences import Preferences, set_device_override
-from ..textnorm import atomic_write
+from ..textnorm import atomic_write, name_key, plain_error
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
                     Trip)
 
-STORES = {"steam": "Steam", "epic": "Epic", "xbox": "Xbox", "ea": "EA", "ubisoft": "Ubisoft",
-          "battlenet": "Battle.net", "gog": "GOG"}
+STORES = checks.STORES
 ALREADY_SET = "Already set this way."
 UNCLOSABLE = prepare_run.UNCLOSABLE
 
 
+#: How the settings files spell a switch, and names that need their own capitals.
+_WORDS = {"true": "On", "false": "Off", "vsync": "VSync"}
+
+
 def pretty(value: str) -> str:
+    if str(value).lower() in _WORDS:
+        return _WORDS[str(value).lower()]
     text = str(value).replace("_", " ")
     return text[:1].upper() + text[1:]
 
@@ -61,8 +67,11 @@ class EngineBackend:
         self.cancel_event = threading.Event()
         self._previews: Dict[tuple, object] = {}     # (id, preset, source) -> (Preview, undo)
         self._looking: set = set()
+        self._sizes: Dict[str, str] = {}             # id -> "61 GB", or "" if not known
         self._unreached: set = set()                 # previews made without the network
         self._device = "Looking…"
+        self._checks: Optional[checks.Checks] = None
+        self._saving = threading.Lock()         # the run's thread saves too
         self._launchers: Dict[str, Optional[bool]] = {}
         self.state = appstate.AppState(environment=environment.current(check_network=False))
         entries, self.load_message = load_library(data_file(LIBRARY_FILE))
@@ -124,7 +133,7 @@ class EngineBackend:
         def failed(task) -> None:
             self.app.hide_progress()
             self._try_save()
-            reason = getattr(task.error, "strerror", None) or str(task.error)
+            reason = plain_error(task.error)
             if not isinstance(task.error, (OSError, tx.TransactionError)):
                 reason = "The details are in error.log in the data folder."
                 self.app.failed(task.error)
@@ -158,11 +167,13 @@ class EngineBackend:
 
         def game_done(_entry) -> None:
             count[0] += 1
-            self.post(self._try_save)
+            self._try_save()        # here, on the run's thread: a kill then loses nothing
 
         return show, game_done
 
     def _probe(self) -> None:
+        entries = self._entries()
+
         def work() -> None:
             device = device_mod.resolve_device()
             found = {}
@@ -172,6 +183,11 @@ class EngineBackend:
                 except Exception:           # one store's probe must not hide the others
                     found[key] = None
             self.post(lambda: self._probed(device, found))
+            try:                    # manifests may sit on a slow drive: after the rest
+                result = checks.check(entries)
+            except Exception:       # the step cards then say to check by hand
+                result = checks.Checks()
+            self.post(lambda: self._checked(result))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -181,9 +197,19 @@ class EngineBackend:
         if self.app is not None and self.app.screen == "settings":
             self.app.refresh()
 
+    def _checked(self, result) -> None:
+        self._checks = result
+        if self.app is not None and self.app.screen == "trip":
+            self.app.refresh()
+
+    def check_again(self) -> None:
+        self._checks = None
+        self._probe()
+
     # -- library -------------------------------------------------------------
     def _save(self) -> None:
-        save_library(self.state.entries, data_file(LIBRARY_FILE))
+        with self._saving:
+            save_library(self.state.entries, data_file(LIBRARY_FILE))
 
     def _try_save(self) -> bool:
         """For runs: a full disk is reported at the end, it does not stop them."""
@@ -209,11 +235,19 @@ class EngineBackend:
     def _game(self, identity, trip, causes) -> Game:
         status = prepare_run.trip_status(identity, trip, causes.get(identity.key, ""))
         inst = identity.best_installation()
+        auto = prepare_run.handled(identity, status)
+        cause = causes.get(identity.key, "")
+        if (not auto and inst and status.status == offline.EXPIRES and status.launch_again
+                and not cause.startswith(UNCLOSABLE) and lt.can_auto_close(inst.entry)[0]):
+            # Sorted by Prepare only if a launch today would reach past the return date.
+            relaunched = replace(inst.entry, online_launch_at=lt._now_iso())
+            auto = offline.evaluate(relaunched, trip).status != offline.EXPIRES
         return Game(identity.key, identity.canonical_title,
                     _store(inst.entry.launcher if inst else ""),
                     Status(offline.STATUSES.index(status.status)), status.short, status.reason,
-                    prepare_run.handled(identity, status),
-                    status.launch_again and status.status != offline.WONT_WORK)
+                    auto,
+                    status.launch_again and status.status != offline.WONT_WORK,
+                    catalog.steam_appid(inst.entry) if inst else "")
 
     def _causes(self) -> Dict[str, str]:
         run = prepare_run.load_run()
@@ -234,13 +268,33 @@ class EngineBackend:
         if not games:
             step, count = "scan", 0
         elif launchable:
-            step, count = "prepare", launchable
+            # The count is what Prepare will really start: it skips what it cannot close.
+            startable = [i for i, s in zip(identities, statuses)
+                         if s.launch_again and not causes.get(i.key, "").startswith(UNCLOSABLE)
+                         and lt.can_auto_close(i.best_installation().entry)[0]]
+            step, count = "prepare", len(startable)
         elif any(s.status == offline.LAUNCHED or s.short == "try it offline" for s in statuses):
             step, count = "rehearse", 0
         else:
             count = sum(1 for g in games if g.status <= Status.EXPIRES)
             step = "blocked" if count else "ready"
-        return Trip(trip.return_date, games, step, count, ready_until)
+        minutes = None
+        if step == "prepare":
+            minutes = _minutes([i.best_installation().entry.name for i in startable])
+        return Trip(trip.return_date, games, step, count, ready_until, minutes, self._checks)
+
+    def steam_root(self) -> str:
+        """Where Steam is, for its cover pictures. Called from the picture thread."""
+        return discovery._steam_install_path()
+
+    def play(self, game_id: str) -> str:
+        """Start the game for the player: nothing is watched, closed or recorded."""
+        if self.busy:
+            return "Something else is still running."
+        entry = self._entry(game_id)
+        problem = lt.start_for_player(entry)
+        return problem or (f"Starting {entry.name}. It can take a moment. "
+                           "TravelReady does not record or close this start.")
 
     def library(self):
         trip, causes = offline.Trip.load(), self._causes()
@@ -251,14 +305,24 @@ class EngineBackend:
         states = {True: "Found", False: "Not installed", None: "Could not check"}
         return AppSettings(
             self._device,
-            tuple((name, states[self._launchers[key]] if key in self._launchers else "Looking…")
-                  for key, name in STORES.items()),
+            tuple((name, "Looking…" if key not in self._launchers else
+                   "Not needed to play" if key == "gog" and self._launchers[key] is False else
+                   states[self._launchers[key]]) for key, name in STORES.items()),
             (Source("deckverified", "Deck Verified", prefs.deck_verified),),
             tuple(Backup(b.backup_path, b.game_name or Path(b.original_path).name,
                          _when(b.created_at)) for b in tx.list_backups()),
             prefs.preset if prefs.preset in catalog.PRESETS else "balanced",
             catalog.can_write_any(),
         )
+
+    def view(self):
+        prefs = Preferences.load()
+        return str(prefs.games_sort), str(prefs.games_store), str(prefs.games_status)
+
+    def set_view(self, sort: str, store: str, status: str) -> None:
+        prefs = Preferences.load()
+        prefs.games_sort, prefs.games_store, prefs.games_status = sort, store, status
+        prefs.save()
 
     # -- settings ------------------------------------------------------------
     def _settings_key(self, entry: GameEntry) -> tuple:
@@ -274,23 +338,34 @@ class EngineBackend:
         entry = inst.entry
         key = self._settings_key(entry)
         cached = self._previews.get(key)
+        if isinstance(cached, tuple) and cached[0].file_hash != _hash(cached[0].file_path):
+            del self._previews[key]             # the game changed its file
+            cached = None
         if cached is None:
             self._look_up(game_id, entry, key)
-            return GamePage(game, GameSettings(key[1], loading=True))
+            return GamePage(game, GameSettings(key[1], loading=True), self._sizes.get(game_id, ""))
+        size = self._sizes.get(game_id, "")
         if isinstance(cached, str):
-            return GamePage(game, GameSettings(key[1], blocked_reason=cached, can_apply=False))
+            return GamePage(game, GameSettings(key[1], blocked_reason=cached, can_apply=False),
+                            size)
         preview, can_undo = cached
         rows = tuple(
             Setting(pretty(r.setting), pretty(r.current) if r.current is not None else None,
                     pretty(r.proposed), r.applicable,
                     r.changed if r.applicable
                     else str(r.current or "").lower() != r.proposed.lower())
-            for r in preview.rows)
+            # What will change comes first, so it is on screen without scrolling.
+            for r in sorted(preview.rows, key=lambda r: (not r.changed, not r.applicable)))
         already = preview.reason == ALREADY_SET
-        notes = list(preview.notes) + ([preview.reason] if already else [])
+        status, undo_warning = _written(preview.file_path)
+        if already:
+            status = " ".join(filter(None, (status, "Nothing to change: already set this way.")))
+        safety = ("No anti-cheat found. The file is backed up first."
+                  if preview.can_apply else "")
         return GamePage(game, GameSettings(
-            key[1], rows, preview.source, "" if already else preview.reason, " ".join(notes),
-            preview.can_apply, can_undo))
+            key[1], rows, preview.source, "" if already else preview.reason,
+            " ".join(preview.notes), preview.can_apply, can_undo, status=status,
+            safety=safety, undo_warning=undo_warning), size)
 
     def _look_up(self, game_id: str, entry: GameEntry, key: tuple) -> None:
         if key in self._looking:
@@ -298,11 +373,12 @@ class EngineBackend:
         self._looking.add(key)
 
         def work() -> None:
+            self._sizes[game_id] = size_on_disk(entry)
             try:
                 preview = catalog.preview(entry, key[1], reports=None if key[2] else [])
                 result = (preview, _can_undo(preview.file_path))
             except Exception as exc:        # shown on the page, not lost on a thread
-                result = f"The settings could not be worked out: {exc}"
+                result = f"The settings could not be worked out: {plain_error(exc)}"
             self.post(lambda: arrived(result))
 
         def arrived(result) -> None:
@@ -385,7 +461,7 @@ class EngineBackend:
         def done(_result) -> None:
             self._previews.clear()
             self.app.refresh()
-            self.app.dialog("Restored", backup.original_path)
+            self.app.dialog("Restored", f"{backup.game_name}: the settings file was put back.")
 
         return self._task("Restoring", work, done)
 
@@ -415,7 +491,7 @@ class EngineBackend:
                     else:
                         lines.append((entry.name, preview.reason))
                 except Exception as exc:    # one game must not end the rest
-                    lines.append((entry.name, str(exc)))
+                    lines.append((entry.name, plain_error(exc)))
             return changed, lines
 
         def done(result) -> None:
@@ -486,8 +562,9 @@ class EngineBackend:
 
         def work():
             blockers, warnings = prepare_run.preflight()
-            return blockers, warnings, prepare_run.plan_run(
-                identities, options, env=environment.current())
+            plan = prepare_run.plan_run(identities, options, env=environment.current())
+            update = checks.update_warning([i.best_installation().entry for i in plan[0]])
+            return blockers, ([update] if update else []) + warnings, plan
 
         def done(result) -> None:
             blockers, warnings, (targets, skipped) = result
@@ -527,6 +604,7 @@ class EngineBackend:
                 run.unsaved.append("your game list")
             self.state.invalidate_readiness()
             self.app.refresh()
+            self.check_again()      # Steam may have taken updates during the run
             text = prepare_run.render_run_report(run, self.state.identities)
             buttons = [("Close", None)]
             if run.causes:
@@ -631,6 +709,11 @@ class EngineBackend:
             ", ".join(f"{e.name} ({_store(e.launcher)})" for e in entries),
             (("Cancel", None), ("Start", lambda: self._start_games(entries))))
 
+    def _one_per_store(self) -> Optional[str]:
+        entries = self._entries()
+        return self._task("Choosing one game per store",
+                          lambda: lt.one_per_store(entries), self._confirm_start)
+
     # -- adding and removing -------------------------------------------------
     def scan(self) -> Optional[str]:
         folders = load_scan_folders(data_file(SCAN_FOLDERS_FILE)) or _legacy_scan_folders()
@@ -691,7 +774,7 @@ class EngineBackend:
         self._changed(self.state.entries)
 
     def _hidden_games(self) -> None:
-        hidden = sorted(self.state.non_games, key=lambda e: e.name.lower())
+        hidden = sorted(self.state.non_games, key=lambda e: name_key(e.name))
 
         def pick(index: int) -> str:
             self._mark([hidden[index]], classification.OVERRIDE_GAME)
@@ -709,7 +792,7 @@ class EngineBackend:
             try:
                 imported, message = import_games(Path(path))
             except (ValueError, OSError) as exc:
-                self.app.dialog("Import failed", str(exc))
+                self.app.dialog("Import failed", plain_error(exc))
                 return
             merged, added, updated = merge_library_updates(self.state.entries, imported)
             self._changed(merged)
@@ -729,7 +812,7 @@ class EngineBackend:
     def _trip_report(self) -> None:
         trip, causes = offline.Trip.load(), self._causes()
         games = sorted((self._game(i, trip, causes) for i in self.state.identities),
-                       key=lambda g: (g.status, g.name.lower()))
+                       key=lambda g: (g.status, name_key(g.name)))
         lines = [f"TravelReady {__version__} trip report, {date.today():%d %b %Y}",
                  f"Return date: {trip.return_date:%d %b %Y}" if trip.return_date
                  else "Return date: not set", ""]
@@ -757,6 +840,38 @@ class EngineBackend:
                 columns=(0.0, 0.34))
 
         return self._task("Checking this PC", work, done)
+
+    def problem_report(self) -> Optional[str]:
+        device, identities = self._device, self.state.identities
+        return self._task("Collecting the report", lambda: report.build(device, identities),
+                          self._show_report)
+
+    def _show_report(self, files) -> None:
+        names = list(files)
+
+        def pick(index: int) -> None:
+            self.app.choose(names[index],
+                            [(line,) for line in report.lines_of(files[names[index]])],
+                            columns=(0.0,),
+                            buttons=(("Back", lambda: self._show_report(files)),))
+
+        def save(folder: str) -> None:
+            try:
+                path = report.save(files, folder)
+            except OSError as exc:
+                self.app.dialog("The report was not saved", plain_error(exc))
+                return
+            self.app.dialog("Saved", f"{path.name} is in the folder you chose. "
+                                     "Nothing was sent.")
+
+        self.app.choose(
+            "Problem report", [(name, f"{len(files[name].splitlines())} lines")
+                               for name in names],
+            message="These files go into one zip. Select one to read it. Names, IDs and "
+                    "folders are removed; game names stay. Nothing is sent.",
+            columns=(0.0, 0.7), on_pick=pick,
+            buttons=(("Cancel", None), ("Save to a folder", lambda: self.app.browse(
+                "Choose where to save the report", save))))
 
     def _choose_device(self) -> None:
         keys = [""] + list(device_mod.KNOWN_DEVICES)
@@ -796,8 +911,7 @@ class EngineBackend:
             return (("Set the return date", self.app.pick_return_date),
                     ("Xbox offline permissions: since when",
                      lambda: self._ask_xbox_date(self.app.refresh)),
-                    ("Start one game per store (sign-in check)", lambda: self._confirm_start(
-                        lt.one_per_store(self._entries()))),
+                    ("Start one game per store (sign-in check)", self._one_per_store),
                     ("Rehearse every game offline", lambda: self.rehearse(None)),
                     ("Open airplane mode settings", offline.open_airplane_settings),
                     ("Continue an unfinished run", self.resume),
@@ -837,6 +951,35 @@ class EngineBackend:
                 ("Open the ROG Ally Life guide in the browser",
                  lambda: webbrowser.open(_guide_url(identity.canonical_title))))
 
+def size_on_disk(entry: GameEntry) -> str:
+    """What Steam's manifest says the game takes, as "61 GB"; ``''`` if not known."""
+    found = re.search(r'"SizeOnDisk"\s+"(\d{1,15})"', checks.manifest(entry))
+    size = int(found[1]) if found else 0
+    if size >= 1024 ** 3:
+        return f"{round(size / 1024 ** 3)} GB"
+    return f"{max(1, round(size / 1024 ** 2))} MB" if size else ""
+
+
+def _minutes(names: Sequence[str]) -> Optional[int]:
+    """About how long starting these takes, from how long starts took before.
+
+    A game with no history counts as the middle one; with none at all, ``None``.
+    """
+    took: Dict[str, float] = {}
+    for record in history.load_history(data_file("history.json")):
+        try:
+            seconds = (datetime.fromisoformat(record["finished_at"])
+                       - datetime.fromisoformat(record["started_at"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if record.get("status") != lt.STATUS_STOPPED and 0 < seconds < 3600:
+            took[str(record.get("name"))] = seconds         # the newest wins
+    if not took or not names:
+        return None
+    usual = sorted(took.values())[len(took) // 2]
+    return max(1, round(sum(took.get(name, usual) for name in names) / 60))
+
+
 def _guide_url(game_name: str) -> str:
     """The ROG Ally Life search for this game. Only ever opened in the browser."""
     slug = re.sub(r"[^a-z0-9]+", "-", game_name.lower()).strip("-")
@@ -866,6 +1009,31 @@ def _when(stamp: str) -> str:
         return datetime.fromisoformat(stamp).astimezone().strftime("%d %b, %H:%M")
     except ValueError:
         return stamp
+
+
+def _hash(path: str) -> str:
+    """The file's hash, or ``''`` when there is no file to read."""
+    try:
+        return tx.file_hash(path) if path and os.path.isfile(path) else ""
+    except OSError:
+        return ""
+
+
+def _written(path: str):
+    """``(what to say about the last apply, what to ask before undoing it)``."""
+    last = catalog.last_write(path)
+    if last is None:
+        return "", ""
+    when = _when(last.at)
+    if not last.rewritten:
+        changes = ", ".join(f"{pretty(s)} {pretty(before)} \u2192 {pretty(after)}"
+                            for s, (_k, _s, before, after) in last.values.items())
+        return f"Written {when}: {changes}.", ""
+    lost = ", ".join(pretty(s) for s in last.lost)
+    return (f"The game has rewritten its settings file since {when}. "
+            + (f"No longer set: {lost}." if lost else "The values written are still in it."),
+            "The game has changed this file since TravelReady wrote it. Undo puts the whole "
+            "old file back, so those later changes are lost.")
 
 
 def _can_undo(path: str) -> bool:

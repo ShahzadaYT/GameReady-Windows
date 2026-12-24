@@ -73,16 +73,56 @@ class Button(tk.Frame):
     def activate(self) -> None:
         self.button.invoke()
 
-    def move(self, _delta: int) -> bool:
+    def step(self, _direction: str) -> bool:
         return False
 
 
-def _measuring_fonts(widget: tk.Misc):
-    """One pair per window. A Font per list would be garbage after every redraw, and
+class Card(tk.Frame):
+    """A card that opens: A, a click or a tap. A mark and words, then a line under them."""
+
+    def __init__(self, parent: tk.Misc, title: str, detail: str, colour: str,
+                 command: Callable[[], None], *, key: str, pad: int) -> None:
+        super().__init__(parent, bg=THEME.bg_surface, highlightthickness=RING,
+                         highlightbackground=parent.cget("bg"), highlightcolor=THEME.text_primary,
+                         padx=pad, pady=pad, takefocus=1, cursor="hand2")
+        self.key = key
+        self._idle_ring = parent.cget("bg")
+        self._command = command
+        head = wrapped(self, title, font=BOLD, fg=colour)
+        body = wrapped(self, detail, fg=THEME.text_secondary)
+        for widget in (self, head, body):
+            widget.bind("<ButtonRelease-1>", self._clicked)
+        for widget in (head, body):
+            widget.pack(fill="x")
+        self.bind("<space>", lambda _e: self.activate())
+
+    def _clicked(self, event) -> None:
+        # Not dragged away. Geometry, not winfo_containing: that fails under another window.
+        x, y = event.x_root - self.winfo_rootx(), event.y_root - self.winfo_rooty()
+        if 0 <= x < self.winfo_width() and 0 <= y < self.winfo_height():
+            self.focus_set()
+            self.activate()
+
+    def focus_target(self) -> tk.Widget:
+        return self
+
+    def set_ring(self, on: bool) -> None:
+        color = THEME.text_primary if on else self._idle_ring
+        self.configure(highlightbackground=color, highlightcolor=color)
+
+    def activate(self) -> None:
+        self._command()
+
+    def step(self, _direction: str) -> bool:
+        return False
+
+
+def measuring_fonts(widget: tk.Misc):
+    """Body, bold and title, one set per window. A Font per list would be garbage after every redraw, and
     whichever thread collected it, a worker included, would then call into Tk."""
     root = widget._root()
     if not hasattr(root, "_row_fonts"):
-        root._row_fonts = tkfont.Font(root, font=BODY), tkfont.Font(root, font=BOLD)
+        root._row_fonts = tuple(tkfont.Font(root, font=f) for f in (BODY, BOLD, TITLE))
     return root._row_fonts
 
 
@@ -111,7 +151,7 @@ class RowList(tk.Canvas):
         self.offset = 0
         self.empty = empty
         self.focused = False
-        self._font, self._bold = _measuring_fonts(self)
+        self._font, self._bold, _title = measuring_fonts(self)
         self._press: Optional[Tuple[int, int]] = None
         self._dragged = False
         self.bind("<Configure>", lambda _e: self._reveal())
@@ -130,6 +170,9 @@ class RowList(tk.Canvas):
         self.focused = on
         self.configure(highlightbackground=color, highlightcolor=color)
         self.redraw()
+
+    def step(self, direction: str) -> bool:
+        return direction in ("up", "down") and self.move(-1 if direction == "up" else 1)
 
     def move(self, delta: int) -> bool:
         """Move the selection; ``False`` at the ends, so focus can leave."""

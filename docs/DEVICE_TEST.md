@@ -27,9 +27,22 @@ Check three things:
   Holding a direction should keep scrolling. **B** on Trip, Games or Settings
   offers to close the app.
 
+## The new screens
+
+1. On **Trip**, open each of the four step cards, once with **A** and once by
+   touch. Say whether anything a card calls signed in or up to date is wrong.
+2. If Steam has a game waiting to update, check that the card names it.
+3. On **Games**, press **Search** and type part of a name with the controller.
+   Press **Y** to jump by letter. Change the sort and the filter, close the app
+   and open it again: both should be remembered.
+4. Open **Settings > Save a problem report**, save it, open the zip and look for
+   your Windows name, computer name or account name. None should be there.
+5. Unplug the charger below 40 percent and open the second step card. It should
+   say so.
+
 ## Part 1: one game from each store
 
-1. Open **Settings > Trip tools and diagnostics > Start one game per store
+1. Open **Settings > Tools and diagnostics > Start one game per store
    (sign-in check)**.
 2. Check the names, then choose **Start**.
 3. Do not touch the games. Each one should open, stay up for about 90 seconds
@@ -61,7 +74,7 @@ their own "you are offline" screen.
 ## Part 3: overnight
 
 1. Connect the charger and the internet. Restart if Windows asks for it.
-2. On **Trip**, press the main button, **Prepare ... games**. Set the day you
+2. On **Trip**, press **Get ready**. Set the day you
    are back, answer the Xbox question and check the list.
 3. Choose **Start** and leave it. Do not press the power button. Allow 4 to 5
    hours for 100 games (an estimate).
@@ -77,11 +90,9 @@ In the morning:
 
 ## What to send back
 
-Your notes, the photos and the log. For the log press **Windows + R**, type
-`%LOCALAPPDATA%\TravelReady`, press Enter and send `launch.log`, and
-`error.log` if there is one. It lists game
-names, program names and folders. Your Windows account name is replaced by
-`<user>`. Read it first if you like.
+Your notes, the photos and a problem report: **Settings > Save a problem
+report**. It lists game names and program names. Names of people, computers and
+folders are removed. Read it first if you like.
 
 "Started" means the game opened a window that stayed up and responding. It does
 not mean the game reached its menu.

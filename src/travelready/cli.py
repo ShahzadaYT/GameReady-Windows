@@ -31,11 +31,13 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import (
+    checks,
     __version__, classification, device as device_mod, discovery,
     doctor as doctor_mod, environment, history, identity as identity_mod,
     launch_tester as lt, launchers, offline, preferences, preparation, prepare_run, readiness,
 )
-from .apppaths import data_file
+from .apppaths import data_file, window_open
+from .textnorm import name_key
 from .library import (
     GameEntry, LIBRARY_FILE, SCAN_FOLDERS_FILE, LAUNCHERS, export_games,
     import_games, load_library, load_scan_folders, merge_library_updates,
@@ -117,7 +119,7 @@ def cmd_list(args) -> int:
     counts = readiness.tab_counts(entries)
     print(f"{'GAME':<44} {'LAUNCHER':<10} {'STATE':<10} {'VERIFY':<8} LAST")
     print("-" * 92)
-    for entry in sorted(entries, key=lambda e: (e.launcher, e.name.lower())):
+    for entry in sorted(entries, key=lambda e: (e.launcher, name_key(e.name))):
         state = readiness.state_of(entry)
         print(f"{entry.name[:43]:<44} {entry.launcher:<10} {state:<10} "
               f"{entry.verification:<8} {readiness.age_text(entry)}")
@@ -312,9 +314,16 @@ def cmd_prepare(args) -> int:
               file=sys.stderr)
         options.launch = False
 
+    if window_open():       # both would write the same list
+        print("TravelReady's window is open. Close it first, or prepare there.",
+              file=sys.stderr)
+        return 1
+
     if options.launch:
         blockers, warnings = prepare_run.preflight()
-        for line in blockers + warnings:
+        update = checks.update_warning(
+            [i.best_installation().entry for i in identities if i.best_installation()])
+        for line in blockers + ([update] if update else []) + warnings:
             print(line, file=sys.stderr)
         if blockers:
             return 1
@@ -337,6 +346,10 @@ def cmd_prepare(args) -> int:
 
 def cmd_rehearse(args) -> int:
     """Start each game with the network off; only this proves offline play."""
+    if window_open():
+        print("TravelReady's window is open. Close it first, or rehearse there.",
+              file=sys.stderr)
+        return 1
     if environment.network_answers():
         offline.open_airplane_settings()
         print("Turn on airplane mode (and unplug any network cable), then run "
@@ -362,7 +375,7 @@ def cmd_rehearse(args) -> int:
 
 def cmd_report(args) -> int:
     entries = _filtered(_load(args), args)
-    games = sorted(_offline_statuses(entries), key=lambda g: g[0].canonical_title.lower())
+    games = sorted(_offline_statuses(entries), key=lambda g: name_key(g[0].canonical_title))
     print("=" * 60)
     print("TRAVELREADY TRIP REPORT")
     print("=" * 60)
@@ -415,7 +428,7 @@ def cmd_mark(args) -> int:
     needle = args.game.strip().lower()
     matches = ([e for e in entries if e.name.strip().lower() == needle]
                or [e for e in entries if needle in e.name.lower()])
-    names = sorted({e.name for e in matches})
+    names = sorted({e.name for e in matches}, key=name_key)
     if not matches:
         print(f"Nothing in the library is called '{args.game}'. "
               f"'travelready scan --explain' lists everything that was found.",
