@@ -18,23 +18,10 @@ from conftest import FIXTURES
 from travelready import device as D
 from travelready.library import GameEntry
 from travelready.optimiser import evidence as E
-from travelready.optimiser.diff import build_plan, render_plan
-from travelready.optimiser.inspector import Inspection, read_config_file
 from travelready.optimiser.model import (
     CAUTION, MANUAL, RESEARCH_REQUIRED, SAFE,
 )
-from travelready.optimiser.rogallylife.bridge import SourceResolver, to_game_profile
-from travelready.optimiser.rogallylife.cache import ProfileCache
-from travelready.optimiser.rogallylife.parser import parse_post
-from travelready.optimiser.rogallylife.select import (
-    MODE_BALANCED, MODE_BATTERY, MODE_PERFORMANCE, select_profile, wattage_for,
-)
-from travelready.optimiser.rogallylife.model import SourceGame, SourceProfile
-from travelready.preferences import Preferences, set_device_override, set_rogallylife_sync
-
-RAL = FIXTURES / "rogallylife"
-ALLY_URL = "https://rogallylife.com/2026/02/27/example-adventure-rog-ally-game-settings/"
-XBOX_URL = "https://rogallylife.com/2026/02/27/example-adventure-rog-xbox-ally-x/"
+from travelready.preferences import Preferences, set_device_override
 
 
 def cim(model, cpu, *, baseboard=None, gpu="AMD Radeon(TM) Graphics", **extra):
@@ -231,196 +218,6 @@ def test_badges_are_plain_words_without_percentages():
         == "Tested by ROG Ally Life on ROG Ally X"
 
 
-# -- the bridge and plans ----------------------------------------------------------
-
-INI = (
-    "[ScalabilityGroups]\r\nsg.TextureQuality=0\r\nsg.ShadowQuality=0\r\n"
-    "[/Script/Engine.GameUserSettings]\r\nResolutionSizeX=1280\r\nResolutionSizeY=720\r\n"
-    "FrameRateLimit=45.000000\r\nbUseVSync=False\r\n"
-)
-
-
-@pytest.fixture
-def cache(tmp_path):
-    c = ProfileCache(tmp_path / "cache")
-    html = (RAL / "two_profiles_table.html").read_text()
-    c.put(parse_post(html, url=ALLY_URL, title="Example Adventure ROG Ally Game Settings"))
-    c.put(parse_post(html, url=XBOX_URL, title="Example Adventure ROG Xbox Ally X Game Settings"))
-    c.save_index()
-    return c
-
-
-@pytest.fixture
-def inspection(tmp_path):
-    d = tmp_path / "AppData" / "Local" / "G" / "Saved" / "Config" / "WindowsNoEditor"
-    d.mkdir(parents=True)
-    path = d / "GameUserSettings.ini"
-    path.write_bytes(INI.encode("utf-8"))
-    return Inspection(game_name="Example Adventure", files=[read_config_file(str(path))])
-
-
-ENTRY = GameEntry(name="Example Adventure", launcher="steam")
-
-
-def plan_for(cache, inspection, device, mode=MODE_BATTERY):
-    resolver = SourceResolver(cache, target_device=device, mode=mode)
-    resolution = resolver.resolve(ENTRY)
-    plan = build_plan(ENTRY, resolution.profile, inspection, target_device=device)
-    plan.resolution = resolution
-    return plan
-
-
-def test_a_synced_profile_records_what_the_source_tested_on(cache):
-    ally = SourceResolver(cache, target_device="rog_ally_x").resolve(ENTRY).profile
-    xbox = SourceResolver(cache, target_device="rog_xbox_ally_x").resolve(ENTRY).profile
-    assert ally.evidence_devices == ["rog_ally", "rog_ally_x"]
-    assert xbox.evidence_devices == ["rog_xbox_ally_x"]
-
-
-@pytest.mark.parametrize("device", ["rog_ally_x", "rog_ally", "rog_xbox_ally_x"])
-def test_tested_devices_get_safe_changes(cache, inspection, device):
-    plan = plan_for(cache, inspection, device)
-    assert plan.device_match.exact
-    assert plan.safe, "an exact device match keeps the existing SAFE path"
-
-
-@pytest.mark.parametrize("device", ["rog_ally_z1", "rog_xbox_ally", "unknown", "legion_go"])
-def test_untested_devices_get_no_safe_change(cache, inspection, device):
-    """The M1 acceptance check: no Ally X advice is applied as exact elsewhere."""
-    plan = plan_for(cache, inspection, device)
-    assert plan.profile is not None, "the post is still shown for reference"
-    assert not plan.device_match.exact
-    assert plan.safe == []
-    assert plan.applicable() == []
-    assert any(plan.device_match.reason == w for w in plan.warnings)
-
-
-def test_the_rendered_plan_names_the_device_and_the_evidence(cache, inspection):
-    text = render_plan(plan_for(cache, inspection, "rog_ally_z1"))
-    assert "Tested on:          ROG Ally (Ryzen Z1 Extreme) and ROG Ally X" in text
-    assert "Your device:        ROG Ally (Ryzen Z1)" in text
-    assert "Evidence:           Unverified" in text
-    assert "%" not in text.split("Evidence:")[1].splitlines()[0]
-
-
-def test_a_plan_without_a_device_uses_the_running_device(cache, inspection):
-    """No silent default model: unset means the detected (here, pinned) device."""
-    profile = SourceResolver(cache).resolve(ENTRY).profile
-    plan = build_plan(ENTRY, profile, inspection)
-    assert plan.target_device == "rog_ally_x"
-
-
-# -- the battery-mode wattage fix ------------------------------------------------
-
-def _game():
-    return SourceGame(title="X", source_url=ALLY_URL, device_family="rog_ally_family",
-                      profiles=[SourceProfile(name="900P 15/18W"),
-                                SourceProfile(name="1080P 18/25/30W")])
-
-
-@pytest.mark.parametrize("mode,watts", [
-    (MODE_BATTERY, 15), (MODE_BALANCED, 18), (MODE_PERFORMANCE, 30),
-])
-def test_the_selection_carries_the_wattage_its_rule_chose(mode, watts):
-    assert select_profile(_game(), mode).watts == watts
-
-
-def test_the_recommended_tdp_is_the_selected_wattage_not_the_highest():
-    """Bug: a 15/18W profile chosen for battery used to recommend 18 W."""
-    selection = select_profile(_game(), MODE_BATTERY)
-    profile = to_game_profile(_game(), selection)
-    tdp = next(r for r in profile.recommendations if r.key == "tdp_watts")
-    assert tdp.value == "15"
-    assert "15/18W" in tdp.note
-
-
-def test_a_cap_limits_the_wattage_within_a_profile():
-    profile = SourceProfile(name="1080P 18/25/30W")
-    assert wattage_for(profile, MODE_PERFORMANCE, max_watts=25) == 25
-    assert wattage_for(profile, MODE_PERFORMANCE, max_watts=10) == 18
-
-
-def test_a_profile_without_wattages_recommends_no_tdp():
-    game = SourceGame(title="X", source_url=ALLY_URL, device_family="rog_ally_family",
-                      profiles=[SourceProfile(name="Recommended")])
-    selection = select_profile(game, MODE_BATTERY)
-    assert selection.watts is None
-
-
-# -- ROG Ally Life is not contacted without permission ------------------------------
-
-def test_sync_is_off_by_default():
-    assert Preferences.load().rogallylife_sync_allowed is False
-
-
-def test_a_damaged_or_loose_preference_never_turns_sync_on(tmp_path):
-    path = tmp_path / "prefs.json"
-    path.write_text('{"rogallylife_sync_allowed": "yes"}', encoding="utf-8")
-    assert Preferences.load(path).rogallylife_sync_allowed is False
-    path.write_text("{not json", encoding="utf-8")
-    assert Preferences.load(path).rogallylife_sync_allowed is False
-
-
-def test_a_live_client_refuses_before_any_request(monkeypatch):
-    from travelready.optimiser.rogallylife import client as C
-
-    def no_network(*args, **kwargs):
-        raise AssertionError("a request was attempted")
-
-    monkeypatch.setattr(C.urllib.request, "urlopen", no_network)
-    live = C.RogAllyLifeClient(delay=0, permitted=lambda: False)
-    assert live.live and not live.permitted()
-    with pytest.raises(C.SourceNotPermitted):
-        live.get("")
-    with pytest.raises(C.SourceNotPermitted):
-        live.robots()
-    assert live.requests_made == 0
-
-
-def test_an_injected_opener_is_not_gated():
-    from travelready.optimiser.rogallylife.client import RogAllyLifeClient
-
-    client = RogAllyLifeClient(opener=lambda *a, **k: None, permitted=lambda: False)
-    assert not client.live and client.permitted()
-
-
-def test_sync_without_permission_requests_nothing_and_writes_nothing(tmp_path):
-    from travelready.optimiser.rogallylife import client as C
-    from travelready.optimiser.rogallylife.sync import sync
-
-    cache = ProfileCache(tmp_path / "cache")
-    before = sorted(p.name for p in (tmp_path / "cache").rglob("*"))
-    report = sync(C.RogAllyLifeClient(delay=0, permitted=lambda: False), cache)
-    assert report.not_permitted and not report.ok
-    assert "sync is off" in report.describe()
-    assert sorted(p.name for p in (tmp_path / "cache").rglob("*")) == before
-
-
-def test_the_network_probe_does_not_contact_the_site_while_sync_is_off():
-    from travelready.environment import probe_network
-
-    capability = probe_network(permitted=False)
-    assert not capability.available
-    assert "not checked" in capability.detail
-
-
-def test_fetching_a_page_is_refused_without_permission():
-    from travelready.optimiser.profiles import fetch_profile_source
-    from travelready.optimiser.rogallylife.client import SourceNotPermitted
-
-    with pytest.raises(SourceNotPermitted):
-        fetch_profile_source("Example Adventure")
-
-
-def test_recording_permission_is_dated_and_reversible():
-    prefs = set_rogallylife_sync(True, note="site owner agreed by email")
-    assert prefs.rogallylife_sync_allowed and prefs.rogallylife_decided_at
-    assert Preferences.load().rogallylife_note == "site owner agreed by email"
-    assert set_rogallylife_sync(False).rogallylife_sync_allowed is False
-
-
-# -- detection and matching write nothing ---------------------------------------------
-
 def test_detection_and_matching_perform_no_writes():
     from test_readonly import WriteGuard
 
@@ -430,3 +227,12 @@ def test_detection_and_matching_perform_no_writes():
         D.describe(spec, D.classify(spec))
         E.match_device(ALLY_FAMILY, "rog_ally_z1")
     assert not guard.violations
+
+
+def test_saving_keeps_what_an_older_version_wrote(tmp_path):
+    path = tmp_path / "preferences.json"
+    path.write_text('{"rogallylife_sync_allowed": true, "rogallylife_note": "agreed"}',
+                    encoding="utf-8")
+    Preferences.load(path).save(path)
+    saved = Preferences.load(path)
+    assert saved.rogallylife_sync_allowed is True and saved.rogallylife_note == "agreed"

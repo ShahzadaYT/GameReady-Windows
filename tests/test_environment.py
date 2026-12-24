@@ -6,7 +6,7 @@ import pytest
 from travelready import environment as env_mod
 from travelready.environment import (
     LIVE_NETWORK_REQUIRED, PURE_LOGIC, ROG_ALLY_REQUIRED, WINDOWS_REQUIRED,
-    Capability, offline_environment, probe_network,
+    Capability, offline_environment,
 )
 
 
@@ -38,28 +38,6 @@ def test_detect_off_windows_is_honest_rather_than_failing(monkeypatch):
     assert not env.windows
     assert env.notes and "off Windows" in env.notes[0]
     assert "Pure-logic features" in env.notes[0]
-
-
-def test_network_probe_reports_the_real_reason_when_blocked():
-    def blocked(url, timeout=None):
-        raise OSError("CONNECT tunnel failed, response 403")
-
-    capability = probe_network(opener=blocked)
-    assert not capability
-    assert "403" in capability.detail
-
-
-def test_network_probe_succeeds_when_reachable():
-    class Ok:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            return False
-
-    capability = probe_network(opener=lambda url, timeout=None: Ok())
-    assert capability
-    assert "reachable" in capability.detail
 
 
 def test_summary_covers_every_capability():

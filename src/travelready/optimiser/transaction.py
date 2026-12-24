@@ -466,32 +466,8 @@ class DryRun:
         return not self.errors and bool(self.changes)
 
 
-def _apply_to_document(document, change: ProposedChange, holder_schema=None) -> None:
-    """Set one value on an in-memory document, translating to the file's format."""
-    if holder_schema is not None:
-        mapping = holder_schema.mapping_for(change.key)
-        if mapping is not None:
-            # Handle G3 SchemaMappingRecord (composite or codec-based)
-            if hasattr(mapping, "is_composite") and mapping.is_composite:
-                from .schemas import split_resolution_pair
-                pair = split_resolution_pair(change.recommended)
-                if pair is None or len(mapping.underlying_keys) != 2:
-                    raise ConfigError(f"Invalid composite value '{change.recommended}' for '{change.key}'.")
-                for ukey, uval in zip(mapping.underlying_keys, pair):
-                    document.set_value(ukey, uval, change.section or mapping.section or None)
-                return
-            if hasattr(mapping, "codec"):
-                encoded = mapping.codec.encode(change.recommended)
-                if encoded is None:
-                    raise ConfigError(f"Value '{change.recommended}' is invalid for '{change.key}'.")
-                document.set_value(change.config_key or mapping.config_key, encoded, change.section or mapping.section or None)
-                return
-            # Legacy inspector.KeyMapping
-            if not isinstance(document, JsonDocument):
-                value = mapping.to_file_value(change.recommended)
-                document.set_value(change.config_key, value, change.section or None)
-                return
-
+def _apply_to_document(document, change: ProposedChange) -> None:
+    """Set one value, already spelled as the file spells it, on an in-memory document."""
     if isinstance(document, JsonDocument):
         document.set_value(change.config_key or change.key, change.recommended)
         return
@@ -501,8 +477,6 @@ def _apply_to_document(document, change: ProposedChange, holder_schema=None) -> 
 def dry_run(plan: ChangePlan, file_path: str,
             changes: Optional[Sequence[ProposedChange]] = None) -> DryRun:
     """Compute the diff a write would produce. Performs no writes."""
-    from .inspector import schema_for_file
-
     selected = [c for c in (changes if changes is not None else plan.applicable())
                 if c.file_path == file_path]
     result = DryRun(file_path=file_path, diff="", changes=list(selected))
@@ -527,14 +501,13 @@ def dry_run(plan: ChangePlan, file_path: str,
         result.errors.append(getattr(document, "parse_note", "File could not be parsed."))
         return result
 
-    schema = None if plan.file_values else schema_for_file(file_path)
     for change in selected:
         if change.safety != SAFE:
             result.errors.append(
                 f"{change.key} is {change.safety}, not SAFE; it cannot be applied.")
             continue
         try:
-            _apply_to_document(document, change, schema)
+            _apply_to_document(document, change)
         except ConfigError as exc:
             result.errors.append(f"{change.key}: {exc}")
 
@@ -597,8 +570,6 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     covers the device (``target_device``, else the device the plan was built
     for, else the device GameReady is running on).
     """
-    from .inspector import schema_for_file
-
     record = TransactionRecord(game_name=entry.name, file_path=file_path)
 
     selected = [c for c in approved if c.file_path == file_path]
@@ -664,9 +635,9 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
 
     # 5 — re-classify every target immediately before writing
     if not target_device:
-        from .diff import resolve_target
+        from ..device import current_device_class
 
-        target_device = resolve_target(plan.target_device or None)
+        target_device = str(plan.target_device or current_device_class())
     device = plan.profile.evidence_devices if plan.profile else [target_device]
     for change in selected:
         try:
@@ -685,9 +656,8 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     # 7 & 8 — build the new content in memory
     try:
         document = load_document(resolved)
-        schema = None if plan.file_values else schema_for_file(resolved)
         for change in selected:
-            _apply_to_document(document, change, schema)
+            _apply_to_document(document, change)
         new_bytes = document.to_bytes()
     except (ConfigError, OSError) as exc:
         record.error = f"Could not prepare the edit: {exc}"
@@ -715,7 +685,7 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     # 10 — verify by reading the file back
     try:
         written = load_document(resolved)
-        failures = _verify_written(written, selected, schema)
+        failures = _verify_written(written, selected)
     except (ConfigError, OSError) as exc:
         record.error = f"File could not be re-read after writing: {exc}"
         _rollback(record, backup, log_path)
@@ -734,31 +704,13 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     return record
 
 
-def _verify_written(document, changes: Sequence[ProposedChange], schema) -> List[str]:
+def _verify_written(document, changes: Sequence[ProposedChange]) -> List[str]:
     failures: List[str] = []
     if getattr(document, "parse_ok", True) is False:
         failures.append(getattr(document, "parse_note", "Re-parsed document failed validation."))
         return failures
     for change in changes:
         expected = change.recommended
-        if schema is not None:
-            mapping = schema.mapping_for(change.key)
-            if mapping is not None:
-                if hasattr(mapping, "is_composite") and mapping.is_composite:
-                    from .schemas import split_resolution_pair
-                    pair = split_resolution_pair(change.recommended)
-                    if pair is None or len(mapping.underlying_keys) != 2:
-                        failures.append(f"{change.key} invalid composite value '{change.recommended}'")
-                        continue
-                    for ukey, uval in zip(mapping.underlying_keys, pair):
-                        actual_u = document.get(ukey, change.section or mapping.section or None)
-                        if str(actual_u).strip() != str(uval).strip():
-                            failures.append(f"{ukey} is '{actual_u}', expected '{uval}'")
-                    continue
-                if hasattr(mapping, "codec"):
-                    expected = mapping.codec.encode(change.recommended) or change.recommended
-                elif not isinstance(document, JsonDocument):
-                    expected = mapping.to_file_value(change.recommended)
         if isinstance(document, JsonDocument):
             actual = document.get(change.config_key or change.key)
         else:

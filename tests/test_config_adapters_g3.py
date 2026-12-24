@@ -11,6 +11,7 @@ import pytest
 
 from helpers import clean_install_dir
 from travelready.library import GameEntry
+from travelready.optimiser import catalog
 from travelready.optimiser.configio import (
     ConfigError,
     IniDocument,
@@ -20,21 +21,12 @@ from travelready.optimiser.configio import (
     detect_content_format,
     load_document,
 )
-from travelready.optimiser.inspector import inspect_catalog_game, read_config_with_catalog
-from travelready.optimiser.kb import GameCatalogEntry
 from travelready.optimiser.model import ChangePlan, ProposedChange, SAFE, SettingValue
-from travelready.optimiser.schemas import (
-    SCHEMA_REGISTRY,
-    SOURCE2_VIDEO_KV_V1,
-    expand_locator_template,
-    resolve_authoritative_schema,
-)
 from travelready.optimiser.transaction import (
     TransactionError,
     apply_plan,
     restore_backup,
 )
-from travelready.optimiser.vocab import CANONICAL_GAME_SETTINGS
 from travelready.processes import FakeProcessTable
 
 
@@ -162,73 +154,6 @@ def test_content_detection_distinguishes_json_vs_keyvalues_and_rejects_mismatch(
 
 
 # --------------------------------------------------------------------------
-# 4. Canonical vocabulary & explicit schema authorisation
-# --------------------------------------------------------------------------
-
-def test_all_schema_mappings_use_g2_canonical_vocabulary_and_no_texture_shadow_bug():
-    for schema in SCHEMA_REGISTRY.values():
-        for mapping in schema.mappings:
-            assert mapping.canonical_setting in CANONICAL_GAME_SETTINGS
-
-    # Verify r_texturefilteringquality is NOT mapped to shadow_quality
-    for mapping in SOURCE2_VIDEO_KV_V1.mappings:
-        assert "r_texturefilteringquality" not in mapping.config_key
-
-
-def test_filename_only_schema_is_non_editable_until_explicitly_authorised(tmp_path):
-    gus = tmp_path / "GameUserSettings.ini"
-    gus.write_text(
-        "[/Script/Engine.GameUserSettings]\n"
-        "ResolutionSizeX=1920\n"
-        "ResolutionSizeY=1080\n"
-        "[ScalabilityGroups]\n"
-        "sg.ShadowQuality=2\n",
-        encoding="utf-8",
-    )
-
-    # Without GameCatalogEntry (or without unreal_gus_v1 in supported_schemas): fail closed!
-    unauthorised_cat = GameCatalogEntry(
-        game_id="steam:999",
-        title="Unverified Game",
-        supported_schemas=(),
-    )
-    inspected_unauth = read_config_with_catalog(str(gus), unauthorised_cat)
-    assert inspected_unauth.readable is True
-    assert inspected_unauth.editable is False
-    assert inspected_unauth.authoritative_schema_id == ""
-    assert inspected_unauth.candidate_schema_id == "unreal_gus_v1"
-
-    # With explicit supported_schemas=("unreal_gus_v1",): authorised + composite resolution works
-    authorised_cat = GameCatalogEntry(
-        game_id="steam:999",
-        title="Verified UE Game",
-        supported_schemas=("unreal_gus_v1",),
-    )
-    inspected_auth = read_config_with_catalog(str(gus), authorised_cat)
-    assert inspected_auth.editable is True
-    assert inspected_auth.authoritative_schema_id == "unreal_gus_v1"
-    assert inspected_auth.values["resolution"].value == "1920x1080"
-    assert inspected_auth.values["shadow_quality"].value == "high"
-
-
-# --------------------------------------------------------------------------
-# 5. Path safety
-# --------------------------------------------------------------------------
-
-def test_locator_rejects_missing_env_traversal_and_protected_roots(tmp_path):
-    assert expand_locator_template(r"%MISSING_ENV_VAR%\Game\config.ini", env={}) is None
-    assert expand_locator_template(r"%LOCALAPPDATA%\..\Windows\System32\bad.ini", env={"LOCALAPPDATA": str(tmp_path)}) is None
-    assert expand_locator_template(r"C:\Windows\System32\drivers\etc\hosts.ini") is None
-
-    local = r"C:\Users\Player\AppData\Local"
-    ok = expand_locator_template(
-        r"%LOCALAPPDATA%\CD Projekt Red\Cyberpunk 2077\UserSettings.json",
-        env={"LOCALAPPDATA": local},
-    )
-    assert ok is not None and ok.endswith("UserSettings.json")
-
-
-# --------------------------------------------------------------------------
 # 6. Transaction guarantees: byte-identical rollback & verification failure
 # --------------------------------------------------------------------------
 
@@ -337,3 +262,12 @@ def test_readonly_file_blocked_by_apply_and_attribute_preserved_on_restore(tmp_p
             )
     finally:
         os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+
+
+@pytest.mark.parametrize("path", [
+    r"%MISSING%\Game\config.ini",
+    r"%LOCALAPPDATA%\..\Windows\System32\bad.ini",
+    r"C:\Windows\System32\drivers\etc\hosts.ini",
+])
+def test_a_game_file_may_not_point_outside_the_user_folders(path):
+    assert catalog._path_problems(path)

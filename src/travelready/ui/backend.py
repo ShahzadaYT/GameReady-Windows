@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import queue
 import threading
 import webbrowser
@@ -23,7 +24,6 @@ from ..library import (LIBRARY_FILE, SCAN_FOLDERS_FILE, VERIFY_AUTO, GameEntry, 
                        import_games, load_library, load_scan_folders, merge_library_updates,
                        save_library)
 from ..optimiser import catalog, transaction as tx
-from ..optimiser.profiles import rog_ally_life_search_url
 from ..preferences import Preferences, set_device_override
 from ..textnorm import atomic_write
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
@@ -832,7 +832,13 @@ class EngineBackend:
                 ("It is not a game (hide it)", hide),
                 ("Remove from the library", lambda: self._forget(identity)),
                 ("Open the ROG Ally Life guide in the browser",
-                 lambda: webbrowser.open(rog_ally_life_search_url(identity.canonical_title))))
+                 lambda: webbrowser.open(_guide_url(identity.canonical_title))))
+
+def _guide_url(game_name: str) -> str:
+    """The ROG Ally Life search for this game. Only ever opened in the browser."""
+    slug = re.sub(r"[^a-z0-9]+", "-", game_name.lower()).strip("-")
+    return f"https://rogallylife.com/?s={slug}"
+
 
 def _finding(finding) -> str:
     lead = {"WARN": "Check: ", "FAIL": "Problem: "}.get(finding.status, "")

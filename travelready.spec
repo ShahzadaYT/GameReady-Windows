@@ -43,8 +43,6 @@ a = Analysis(
     datas=[
         ("src/travelready/data/anticheat", "travelready/data/anticheat"),
         ("src/travelready/optimiser/data/games", "travelready/optimiser/data/games"),
-        ("src/travelready/optimiser/data/profiles", "travelready/optimiser/data/profiles"),
-        ("src/travelready/optimiser/data/kb", "travelready/optimiser/data/kb"),
     ],
     hiddenimports=["tkinter", "tkinter.ttk", "tkinter.filedialog", "tkinter.messagebox"],
     hookspath=[],

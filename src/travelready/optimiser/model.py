@@ -298,12 +298,6 @@ class ChangePlan:
     device_match: object = None
     generated_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    #: G4 three-mode RecommendationSet, kept separate from ROG Ally Life ``resolution``.
-    recommendation_set: Optional[object] = None
-    #: ``recommended`` values are already spelled as the file spells them, so no
-    #: schema may translate them again.
-    file_values: bool = False
-
     def by_safety(self, safety: str) -> List[ProposedChange]:
         return [c for c in self.changes if c.safety == safety]
 

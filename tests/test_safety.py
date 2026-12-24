@@ -212,11 +212,11 @@ def test_there_is_no_force_apply_escape_hatch():
     import ast
     import inspect
 
-    from travelready.optimiser import diff, inspector, transaction
+    from travelready.optimiser import catalog, configio, transaction
 
     banned = {"force_apply", "force", "ignore_safety", "skip_safety",
               "allow_blocked", "override_safety", "unsafe", "bypass"}
-    for module in (S, transaction, diff, inspector):
+    for module in (S, transaction, catalog, configio):
         tree = ast.parse(inspect.getsource(module))
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):

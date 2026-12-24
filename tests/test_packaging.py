@@ -149,13 +149,16 @@ def test_every_package_module_is_reachable_from_the_entry_point():
     such module.
     """
     reachable, pending = set(), ["main"]
-    by_name = {p.stem: p for p in python_files()}
+    by_name = {}          # two modules may share a name (ui/model, optimiser/model)
+    for p in python_files():
+        by_name.setdefault(p.stem, []).append(p)
     while pending:
         name = pending.pop()
         if name in reachable or name not in by_name:
             continue
         reachable.add(name)
-        pending.extend(imported_names(by_name[name]))
+        for path in by_name[name]:
+            pending.extend(imported_names(path))
 
     all_modules = {p.stem for p in python_files()
                    if p.stem not in ("__init__", "__main__")}

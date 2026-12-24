@@ -1,9 +1,7 @@
 """Proof that the read-only half of the settings system writes nothing.
 
-The brief requires that discovery, profile lookup, settings inspection, config
-parsing, current-value reading, recommendation matching, safety classification,
-diff generation and dry-run perform ZERO writes, and that the separation be
-testable. This module enforces it two ways at once:
+Looking at a game's settings (the preview, safety classification, the diff and
+the dry run) must perform ZERO writes, and the separation must be testable. This module enforces it two ways at once:
 
 * a byte-level snapshot of the whole sandbox before and after, and
 * a guard that makes any attempt to open a file for writing raise.
@@ -19,19 +17,10 @@ from pathlib import Path
 import pytest
 
 from travelready.library import GameEntry
-from travelready.optimiser import safety, transaction
-from travelready.optimiser.diff import build_plan, render_plan
-from travelready.optimiser.inspector import (
-    Inspection, candidate_config_paths, inspect_game, read_config_file,
-)
-from travelready.optimiser.model import GameProfile, Recommendation
-from travelready.optimiser.profiles import ProfileStore, validate_profile_dict
 
-INI = (
-    "; comment\r\n[ScalabilityGroups]\r\nsg.ShadowQuality=0\r\nsg.TextureQuality=1\r\n"
-    "\r\n[/Script/Engine.GameUserSettings]\r\nResolutionSizeX=1280\r\n"
-    "ResolutionSizeY=720\r\nFrameRateLimit=45.000000\r\n"
-)
+from test_catalog import preview, world  # noqa: F401  (world is a fixture)
+from travelready.optimiser import catalog, safety, transaction
+from helpers import settings_plan
 
 _WRITE_MODES = set("wax+")
 
@@ -79,81 +68,40 @@ class WriteGuard:
         return False
 
 
-@pytest.fixture
-def sandbox(tmp_path):
-    d = tmp_path / "AppData" / "Local" / "MyGame" / "Saved" / "Config" / "WindowsNoEditor"
-    d.mkdir(parents=True)
-    (d / "GameUserSettings.ini").write_bytes(INI.encode("utf-8"))
-    (d / "Engine.ini").write_bytes(b"[Core]\nKey=1\n")
-    (tmp_path / "profiles").mkdir()
-    return tmp_path
-
-
-@pytest.fixture
-def profile():
-    return GameProfile(
-        game_name="My Game", device="rog_ally_x", source="ROG Ally Life",
-        source_url="https://rogallylife.com/my-game",
-        recommendations=[
-            Recommendation("shadow_quality", "Medium"),
-            Recommendation("frame_rate_limit", "60"),
-            Recommendation("tdp_watts", "20", category="device"),
-        ],
-    )
-
-
-def _read_only_pipeline(sandbox, profile):
-    """Every operation the brief lists as read-only, end to end."""
-    config = (sandbox / "AppData" / "Local" / "MyGame" / "Saved" / "Config"
-              / "WindowsNoEditor" / "GameUserSettings.ini")
-    entry = GameEntry(name="My Game", launcher="steam",
-                      install_dir=str(config.parent), expected_process="mygame.exe")
-
-    candidate_config_paths(entry)
-    ProfileStore.load([sandbox / "profiles"])
-    validate_profile_dict(profile.to_dict() | {"recommendations":
-                                               [r.to_dict() for r in profile.recommendations]})
-    inspection = Inspection(game_name=entry.name, files=[read_config_file(str(config))])
-    inspect_game(entry, paths=[str(config)])
-    safety.classify_path(str(config))
-    safety.classify_setting("shadow_quality", "Medium")
-    safety.classify_target("shadow_quality", "Medium", str(config),
+def _look(world):
+    found = preview(world, online=False)
+    safety.classify_path(str(world.ini))
+    safety.classify_target("shadow_quality", "medium", str(world.ini),
                            "rog_ally_x", "rog_ally_x", must_exist=True, check_content=True)
-    plan = build_plan(entry, profile, inspection)
-    render_plan(plan)
-    transaction.dry_run(plan, str(config))
-    return plan
+    return found, catalog.diff(world.entry, found)
 
 
-def test_read_only_pipeline_changes_nothing_on_disk(sandbox, profile):
-    before = snapshot(sandbox)
-    plan = _read_only_pipeline(sandbox, profile)
-    after = snapshot(sandbox)
-    assert before == after, "the read-only pipeline modified the filesystem"
-    assert plan.safe, "sanity: the pipeline should still have produced a plan"
+def test_looking_at_a_games_settings_changes_nothing_on_disk(world):
+    before = snapshot(world.tmp)
+    found, text = _look(world)
+    assert snapshot(world.tmp) == before, "the read-only path modified the filesystem"
+    assert found.can_apply and text, "sanity: there should still be something to apply"
 
 
-def test_read_only_pipeline_never_opens_a_file_for_writing(sandbox, profile):
-    guard = WriteGuard()
-    with guard:
-        plan = _read_only_pipeline(sandbox, profile)
+def test_looking_at_a_games_settings_never_opens_a_file_for_writing(world):
+    with WriteGuard() as guard:
+        found, text = _look(world)
     assert guard.violations == []
-    assert plan.safe
+    assert found.can_apply and text
 
 
-def test_dry_run_is_write_free_even_when_it_produces_a_full_diff(sandbox, profile):
-    config = (sandbox / "AppData" / "Local" / "MyGame" / "Saved" / "Config"
-              / "WindowsNoEditor" / "GameUserSettings.ini")
-    entry = GameEntry(name="My Game", launcher="steam", expected_process="mygame.exe")
-    inspection = Inspection(game_name=entry.name, files=[read_config_file(str(config))])
-    plan = build_plan(entry, profile, inspection)
-    before = snapshot(sandbox)
-    guard = WriteGuard()
-    with guard:
+def test_dry_run_is_write_free_even_when_it_produces_a_full_diff(tmp_path):
+    config = tmp_path / "AppData" / "Local" / "MyGame" / "GameUserSettings.ini"
+    config.parent.mkdir(parents=True)
+    config.write_bytes(b"[ScalabilityGroups]\r\nsg.ShadowQuality=0\r\n")
+    plan = settings_plan(GameEntry(name="My Game"), config, only=("shadow_quality",))
+    plan.changes[0].approved = True
+    before = snapshot(tmp_path)
+    with WriteGuard() as guard:
         run = transaction.dry_run(plan, str(config))
     assert run.ok and run.diff
     assert guard.violations == []
-    assert snapshot(sandbox) == before
+    assert snapshot(tmp_path) == before
 
 
 def test_only_the_transaction_module_writes():
@@ -166,8 +114,7 @@ def test_only_the_transaction_module_writes():
     import ast
     import inspect as pyinspect
 
-    from travelready.optimiser import diff
-    from travelready.optimiser import inspector as inspector_mod
+    from travelready.optimiser import evidence
     from travelready.optimiser import model
     from travelready.optimiser import safety as safety_mod
 
@@ -176,7 +123,7 @@ def test_only_the_transaction_module_writes():
                    "copytree", "move"}
     module_qualified = {"replace", "remove", "rename", "copy", "open"}
 
-    for module in (model, safety_mod, inspector_mod, diff):
+    for module in (model, safety_mod, evidence):
         tree = ast.parse(pyinspect.getsource(module))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Attribute):

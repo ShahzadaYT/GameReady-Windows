@@ -3,7 +3,6 @@
 Covers:
 - P0.1: Transaction restore failure handling, read-only destination handling, logging guarantee.
 - P0.2: Running-game preconditions: process name, exe_path match, install_dir match, conservative error handling.
-- P1.1: Unified profile resolution: ProfileStore discovery via SourceResolver, memoization, plan consistency.
 - P1.2: Xbox adapter subprocess caching, TTL, and cache invalidation.
 - P1.3: Unified readiness semantics: offline capability enforcement, manual verification, unsupported states.
 """
@@ -19,17 +18,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from travelready import preparation as prep
 from travelready import readiness as R
 from travelready.discovery import clear_start_apps_cache, get_start_apps
-from travelready.identity import build_identities
 from travelready.launchers import NONE, PARTIAL, FULL, XboxAdapter, adapter_for
 from travelready.library import GameEntry
-from travelready.optimiser.diff import plan_for_game
-from travelready.optimiser.model import TARGET_DEVICE, GameProfile, Recommendation
-from travelready.optimiser.profiles import ProfileStore
-from travelready.optimiser.rogallylife.bridge import Resolution, SourceResolver
-from travelready.optimiser.rogallylife.cache import ProfileCache
 from travelready.optimiser.transaction import (
     Backup,
     CriticalRestoreError,
@@ -44,12 +36,6 @@ from travelready.processes import ProcInfo, ProcessTable
 
 NOW = datetime(2026, 11, 10, tzinfo=timezone.utc)
 
-
-@pytest.fixture(autouse=True)
-def _sample_profiles(monkeypatch):
-    """Stand-in profile data; none is shipped."""
-    monkeypatch.setattr("travelready.optimiser.profiles.BUNDLED_PROFILE_DIR",
-                        Path(__file__).parent / "fixtures" / "profiles")
 
 # ============================================================================
 # P0.1 — Transaction Restore Failure Handling
@@ -193,62 +179,6 @@ def test_check_preconditions_fails_conservatively_when_table_snapshot_fails():
     problems = check_preconditions(entry, table=mock_table)
     assert len(problems) == 1
     assert "Unable to query running processes: Cannot access process list" in problems[0]
-
-
-# ============================================================================
-# P1.1 — Unified Profile Resolution
-# ============================================================================
-
-def test_source_resolver_resolves_bundled_profile_from_store():
-    store = ProfileStore.load()
-    resolver = SourceResolver(cache=ProfileCache(), store=store)
-
-    entry = GameEntry(name="Cyberpunk 2077", launcher="steam")
-    resolution = resolver.resolve(entry)
-
-    assert resolution.matched
-    assert resolution.profile is not None
-    assert resolution.profile.game_name == "Cyberpunk 2077"
-    assert "Profile store" in resolution.match.reason
-
-
-def test_source_resolver_memoization():
-    store = ProfileStore.load()
-    resolver = SourceResolver(cache=ProfileCache(), store=store)
-
-    entry = GameEntry(name="Cyberpunk 2077", launcher="steam")
-    res1 = resolver.resolve(entry)
-    res2 = resolver.resolve(entry)
-
-    # Identical cached object returned
-    assert res1 is res2
-
-
-def test_plan_for_game_unifies_with_resolver():
-    store = ProfileStore.load()
-    resolver = SourceResolver(cache=ProfileCache(), store=store)
-
-    entry = GameEntry(name="Cyberpunk 2077", launcher="steam")
-    plan = plan_for_game(entry, store=store, resolver=resolver)
-
-    assert plan.profile is not None
-    assert plan.profile.game_name == "Cyberpunk 2077"
-    assert plan.resolution is not None
-    assert plan.resolution.matched
-
-
-def test_settings_check_passes_for_bundled_profile_without_web_cache():
-    store = ProfileStore.load()
-    resolver = SourceResolver(cache=ProfileCache(), store=store)
-
-    entry = GameEntry(name="Cyberpunk 2077", launcher="steam")
-    identities = build_identities([entry])
-    env = MagicMock()
-    env.windows = True
-
-    check = prep._settings_check(identities[0], resolver=resolver, env=env)
-    assert check.outcome == prep.PASS
-    assert "Cyberpunk 2077" in check.reason
 
 
 # ============================================================================

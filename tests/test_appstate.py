@@ -13,7 +13,7 @@ import pytest
 
 from travelready import preparation
 from travelready.appstate import (
-    FILTER_ALL, FILTER_READY, FILTER_WITH_SETTINGS, LIBRARY_CHANGED,
+    FILTER_ALL, FILTER_READY, LIBRARY_CHANGED,
     READINESS_CHANGED, SCAN_COMPLETED, SELECTION_CHANGED, SORT_LAUNCHER,
     SORT_NAME, AppState, EventBus, ScanResult,
 )
@@ -81,19 +81,6 @@ def test_readiness_cache_is_dropped_when_the_library_changes(state):
     assert state.report_for(state.identities[0]) is not first    # recomputed
 
 
-def test_a_source_sync_invalidates_readiness_but_keeps_the_library(state):
-    """Regression: a successful sync must not empty the game list.
-
-    A bad search-and-replace once spliced ``self.identities = []`` from
-    __init__ into the sync handler, so a successful update cleared the library.
-    """
-    state.set_entries([entry("Hades"), entry("Celeste")])
-    report = state.report_for(state.identities[0])
-    state.source_synced(report=None)
-    assert len(state.identities) == 2, "a sync must never empty the library"
-    assert state.report_for(state.identities[0]) is not report
-
-
 def test_a_scan_rechecks_a_launcher_rather_than_reusing_not_installed(monkeypatch):
     """Regression: launcher presence is cached, and a scan reused the answer.
 
@@ -141,11 +128,11 @@ def test_scan_publishes_both_library_changed_and_scan_completed(state):
     assert seen == ["library", ("scan", 1)]
 
 
-def test_readiness_changed_fires_on_library_and_on_sync(state):
+def test_readiness_changed_fires_on_library_and_on_recheck(state):
     count = []
     state.bus.subscribe(READINESS_CHANGED, lambda p: count.append(1))
     state.set_entries([entry("Hades")])
-    state.source_synced()
+    state.invalidate_readiness()
     assert len(count) == 2
 
 

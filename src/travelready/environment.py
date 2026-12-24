@@ -180,9 +180,6 @@ def _probe_registry() -> Capability:
     return Capability("registry", True, "winreg available")
 
 
-SOURCE_HOST = "rogallylife.com"
-
-
 #: Windows' own connectivity test. A captive portal answers with something else.
 CONNECT_TEST_URL = "http://www.msftconnecttest.com/connecttest.txt"
 CONNECT_TEST_BODY = b"Microsoft Connect Test"
@@ -279,42 +276,6 @@ def restart_waiting() -> bool:
         except OSError:
             continue
     return False
-
-
-def probe_network(host: str = SOURCE_HOST, *, opener=None,
-                  timeout: int = 8, permitted: Optional[bool] = None) -> Capability:
-    """Is the recommendation source reachable?
-
-    Deliberately probes the host TravelReady actually needs rather than a
-    generic connectivity check: a captive portal or a policy that allows
-    everything except this host both matter, and only this tells us.
-
-    While ROG Ally Life sync is off (see :mod:`travelready.preferences`),
-    GameReady does not contact the site at all, so the answer is "not checked"
-    rather than a request made on the user's behalf.
-    """
-    if opener is None and host == SOURCE_HOST:
-        if permitted is None:
-            from .preferences import rogallylife_sync_allowed
-
-            permitted = rogallylife_sync_allowed()
-        if not permitted:
-            return Capability("network", False,
-                              f"not checked: GameReady does not contact {host} while "
-                              f"ROG Ally Life sync is off")
-    url = f"https://{host}/robots.txt"
-    try:
-        if opener is None:
-            from urllib.request import Request, urlopen
-
-            request = Request(url, headers={"User-Agent": "TravelReady/0.4"})
-            opener = lambda: urlopen(request, timeout=timeout)  # noqa: E731
-            with opener():
-                return Capability("network", True, f"{host} reachable")
-        with opener(url, timeout=timeout):
-            return Capability("network", True, f"{host} reachable")
-    except Exception as exc:                 # any failure means "cannot check"
-        return Capability("network", False, f"{host} unreachable: {exc}")
 
 
 def _query_system_model_registry() -> Optional[str]:

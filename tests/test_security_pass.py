@@ -14,9 +14,6 @@ from conftest import ROOT
 from travelready import launch_tester as lt
 from travelready.library import GameEntry, import_games
 from travelready.optimiser.model import BLOCKED, SAFE
-from travelready.optimiser.rogallylife.cache import ProfileCache, entry_key
-from travelready.optimiser.rogallylife.client import FetchError, RogAllyLifeClient
-from travelready.optimiser.rogallylife.model import SourceGame
 from travelready.optimiser.safety import classify_path, classify_setting
 
 #: The exact characters and hosts the brief calls out.
@@ -152,50 +149,8 @@ def test_imported_metadata_cannot_widen_a_setting():
 
 # -- the source client: no SSRF ----------------------------------------------
 
-@pytest.mark.parametrize("url", [
-    "http://127.0.0.1:8080/admin",
-    "http://localhost/admin",
-    "http://169.254.169.254/latest/meta-data/",
-    "https://evil.example/x-rog-ally-game-settings/",
-    "https://rogallylife.com.evil.example/x-rog-ally/",
-    "https://evil.example/?x=https://rogallylife.com/",
-    "file:///etc/passwd",
-])
-def test_the_source_client_refuses_every_other_host(url):
-    client = RogAllyLifeClient(opener=lambda *a, **k: None, delay=0,
-                               sleep=lambda s: None, respect_robots=False)
-    with pytest.raises(FetchError, match="host is not"):
-        client.get(url)
-
-
-def test_a_hostile_sitemap_cannot_redirect_the_crawler():
-    """Sitemap entries are external input and go through the same check."""
-    from travelready.optimiser.rogallylife.client import _parse_sitemap
-
-    entries = _parse_sitemap(
-        "<urlset><url><loc>http://169.254.169.254/x-rog-ally/</loc></url>"
-        "<url><loc>https://rogallylife.com/2026/01/01/a-rog-ally/</loc></url>"
-        "</urlset>")
-    client = RogAllyLifeClient(opener=lambda *a, **k: None, delay=0,
-                               sleep=lambda s: None, respect_robots=False)
-    with pytest.raises(FetchError):
-        client.get(entries[0][0])
-    assert client._absolute(entries[1][0]).startswith("https://rogallylife.com/")
-
 
 # -- cache and filesystem paths ----------------------------------------------
-
-@pytest.mark.parametrize("slug", [
-    "../../etc/passwd", "..\\..\\windows\\system32", "..%2f..%2fx",
-    "....//x", ".", "..", "", "a/b/c", "\x00evil", "con", "nul",
-])
-def test_cache_keys_stay_inside_the_cache(slug, tmp_path):
-    game = SourceGame(title="X", source_url="https://rogallylife.com/x/",
-                      device_family="rog_ally_family", slug=slug)
-    key = entry_key(game)
-    assert ".." not in key and "/" not in key and "\\" not in key
-    cache = ProfileCache(tmp_path)
-    assert cache.path_for(key).resolve().parent == (tmp_path / "games").resolve()
 
 
 def test_backup_paths_are_built_from_sanitised_names(tmp_path):

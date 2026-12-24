@@ -22,12 +22,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from helpers import clean_install_dir
+from helpers import clean_install_dir, settings_plan
 from travelready.library import GameEntry
 from travelready.optimiser import transaction as T
-from travelready.optimiser.diff import build_plan
-from travelready.optimiser.inspector import Inspection, read_config_file
-from travelready.optimiser.model import GameProfile, Recommendation
 from travelready.processes import FakeProcessTable, ProcInfo, ProcessTable
 
 INI_CONTENT = (
@@ -53,24 +50,8 @@ def test_config(tmp_path):
     return cfg_path
 
 
-@pytest.fixture
-def test_profile():
-    return GameProfile(
-        game_name="TestGame",
-        device="rog_ally_x",
-        source="ROG Ally Life",
-        source_url="https://rogallylife.com/test-game",
-        source_date="2026-02-01",
-        recommendations=[
-            Recommendation("shadow_quality", "Medium"),
-            Recommendation("frame_rate_limit", "60"),
-        ],
-    )
-
-
-def _make_plan(cfg_path, profile, entry):
-    inspection = Inspection(game_name=entry.name, files=[read_config_file(str(cfg_path))])
-    plan = build_plan(entry, profile, inspection)
+def _make_plan(cfg_path, entry):
+    plan = settings_plan(entry, cfg_path)
     for c in plan.applicable():
         c.approved = True
     return plan
@@ -280,10 +261,10 @@ class RaceConditionProcessTable(ProcessTable):
         return False
 
 
-def test_race_condition_blocked_before_write(test_config, test_profile, tmp_path, monkeypatch):
+def test_race_condition_blocked_before_write(test_config, tmp_path, monkeypatch):
     entry = GameEntry(name="TestGame", launcher="steam", expected_process="testgame.exe",
                       install_dir=clean_install_dir())
-    plan = _make_plan(test_config, test_profile, entry)
+    plan = _make_plan(test_config, entry)
     table = RaceConditionProcessTable(entry)
     backup_dir = tmp_path / "backups_race"
     log_path = tmp_path / "log_race.json"
@@ -374,7 +355,7 @@ def test_consistent_diagnostics_formatting():
     "incomplete_table",
 ])
 def test_config_file_on_disk_remains_unchanged_when_blocked(
-    blocking_scenario, test_config, test_profile, tmp_path
+    blocking_scenario, test_config, tmp_path
 ):
     entry = GameEntry(
         name="TestGame",
@@ -382,7 +363,7 @@ def test_config_file_on_disk_remains_unchanged_when_blocked(
         expected_process="testgame.exe",
         exe_path=r"C:\Games\Test\testgame.exe",
     )
-    plan = _make_plan(test_config, test_profile, entry)
+    plan = _make_plan(test_config, entry)
     backup_dir = tmp_path / f"backups_{blocking_scenario}"
     log_path = tmp_path / f"log_{blocking_scenario}.json"
 

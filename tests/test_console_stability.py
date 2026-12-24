@@ -13,8 +13,6 @@ from travelready import doctor as doctor_mod
 from travelready import main as main_mod
 from travelready.cli import cmd_doctor
 from travelready.environment import offline_environment
-from travelready.optimiser.diff import render_plan
-from travelready.optimiser.model import ChangePlan, ProposedChange, SettingValue, SAFE, CAUTION
 
 
 def test_doctor_output_is_pure_ascii():
@@ -67,34 +65,6 @@ def test_cli_doctor_fix_repairs_ascii(encoding, monkeypatch):
     output = raw.getvalue().decode(encoding)
     assert "[OK] Repaired test item" in output
     assert "✓" not in output
-
-
-def test_diff_render_plan_ascii_clean():
-    """Optimiser plan output must use ASCII arrows and markers, safe for CP1252 and CP437."""
-    profile = MagicMock()
-    profile.source = "ROG Ally Life"
-    profile.source_url = "https://rogallylife.com"
-    profile.source_date = "2026-10-01"
-    profile.source_version = "1.0"
-    profile.device = "rog_ally_x"
-
-    plan = ChangePlan(
-        game_name="Cyberpunk 2077",
-        profile=profile,
-        changes=[
-            ProposedChange("Resolution", SettingValue("720p"), "1080p", SAFE, "Supported"),
-            ProposedChange("VRAM", SettingValue("4G"), "6G", CAUTION, "Review carefully"),
-        ],
-    )
-
-    rendered = render_plan(plan)
-    # Must encode cleanly to ASCII and CP437
-    assert rendered.encode("ascii")
-    assert "->" in rendered
-    assert "[OK]" in rendered
-    assert "[WARN]" in rendered
-    assert "✓" not in rendered
-    assert "→" not in rendered
 
 
 def test_cli_startup_invokes_attach_console(monkeypatch):

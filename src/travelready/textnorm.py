@@ -1,7 +1,7 @@
 """textnorm.py — the shared text and path primitives.
 
-Three parts of TravelReady compare strings for a living: joining two installs
-of one game, matching a library title to a ROG Ally Life article, and deciding
+Parts of TravelReady compare strings for a living: joining two installs
+of one game, and deciding
 whether a path is inside a protected directory. Each had its own spelling of
 "fold this down to something comparable", and they could drift apart — a pair
 that merged under one rule might fail to match under another.
@@ -10,13 +10,7 @@ The primitives live here. The *policies* stay where they belong, because they
 carry different risk:
 
 * :func:`travelready.library.identity_key` is deliberately conservative — it
-  joins two installations of the same game and must never join two games;
-* :func:`travelready.optimiser.rogallylife.matcher.normalize_title` is richer —
-  it matches a title against an article and can afford to be, because every
-  match carries a confidence and a reason.
-
-Both now build on the same folding here, so a fix to one cannot leave the other
-behind.
+  joins two installations of the same game and must never join two games.
 """
 
 from __future__ import annotations

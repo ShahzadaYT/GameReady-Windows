@@ -341,16 +341,6 @@ def test_run_rehearsal_only_takes_games_launched_online(monkeypatch):
     assert entries[0].offline_verified_at
 
 
-def test_doctor_still_probes_the_source(monkeypatch):
-    from travelready import doctor, preferences
-
-    preferences.set_rogallylife_sync(True, note="test")
-    monkeypatch.setattr(doctor, "probe_network",
-                        lambda: environment.Capability("network", False, "down"))
-    report = doctor.run_doctor(env=environment.offline_environment())
-    assert any(f.detail == "down" for f in report.findings)
-
-
 def test_a_rehearsal_with_nothing_to_do_says_why():
     entries = [game("Never", launcher="epic"), game("Also", launcher="steam"),
                game("Done", launcher="gog", online_launch_at=stamp(),

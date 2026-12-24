@@ -47,7 +47,7 @@ def test_doctor_covers_every_section():
                                    check_network=False)
     sections = set(report.by_section())
     assert {"Application", "Environment", "Launchers", "Game library",
-            "ROG Ally Life", "Settings", "Prepare-for-Travel"} <= sections
+            "Settings", "Prepare-for-Travel"} <= sections
 
 
 def test_doctor_reports_the_library_it_was_given():
