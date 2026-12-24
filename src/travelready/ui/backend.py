@@ -176,7 +176,8 @@ class EngineBackend:
         threading.Thread(target=work, daemon=True).start()
 
     def _probed(self, device, found) -> None:
-        self._device, self._launchers = device.name, found
+        self._device = device_label(device, device_mod.current_spec())
+        self._launchers = found
         if self.app is not None and self.app.screen == "settings":
             self.app.refresh()
 
@@ -247,7 +248,7 @@ class EngineBackend:
 
     def app_settings(self) -> AppSettings:
         prefs = Preferences.load()
-        states = {True: "Found", False: "Not installed", None: "Unknown"}
+        states = {True: "Found", False: "Not installed", None: "Could not check"}
         return AppSettings(
             self._device,
             tuple((name, states[self._launchers[key]] if key in self._launchers else "Looking…")
@@ -256,6 +257,7 @@ class EngineBackend:
             tuple(Backup(b.backup_path, b.game_name or Path(b.original_path).name,
                          _when(b.created_at)) for b in tx.list_backups()),
             prefs.preset if prefs.preset in catalog.PRESETS else "balanced",
+            catalog.can_write_any(),
         )
 
     # -- settings ------------------------------------------------------------
@@ -420,7 +422,8 @@ class EngineBackend:
             changed, lines = result
             self._previews.clear()
             self.app.refresh()
-            self.app.choose(f"Changed {changed} of {len(entries)} games", lines,
+            self.app.choose(f"Changed {changed} of {len(entries)} games" if changed
+                            else "No game settings were changed", lines,
                             columns=(0.0, 0.34))
 
         return self._task("Optimising", work, done, len(entries))
@@ -838,6 +841,19 @@ def _guide_url(game_name: str) -> str:
     """The ROG Ally Life search for this game. Only ever opened in the browser."""
     slug = re.sub(r"[^a-z0-9]+", "-", game_name.lower()).strip("-")
     return f"https://rogallylife.com/?s={slug}"
+
+
+def device_label(found, spec) -> str:
+    """What Settings says about this machine, from what was actually read."""
+    if found.known:
+        return found.name
+    if found.family:
+        head = f"{found.family} (the exact model could not be told)"
+    else:
+        head = "Windows PC (not a known handheld)"
+    read = ", ".join(part for part in (spec.model and f"Model {spec.model}", spec.cpu) if part)
+    return "\n".join(line for line in (head, read, "Presets are estimates for this device.")
+                     if line)
 
 
 def _finding(finding) -> str:

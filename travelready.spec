@@ -42,6 +42,7 @@ a = Analysis(
     binaries=[],
     datas=[
         ("src/travelready/data/anticheat", "travelready/data/anticheat"),
+        ("src/travelready/data/app.ico", "travelready/data"),
         ("src/travelready/optimiser/data/games", "travelready/optimiser/data/games"),
     ],
     hiddenimports=["tkinter", "tkinter.ttk", "tkinter.filedialog", "tkinter.messagebox"],
@@ -69,6 +70,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     version=version_info,
+    icon="src/travelready/data/app.ico",
 )
 coll = COLLECT(
     exe,

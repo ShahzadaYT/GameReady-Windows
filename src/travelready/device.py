@@ -226,6 +226,8 @@ class DeviceClassification:
     device_class: str
     reason: str
     origin: str = "detected"        # detected | override | environment | unknown
+    #: A handheld line that was recognised when the exact model was not.
+    family: str = ""
 
     @property
     def name(self) -> str:
@@ -279,7 +281,7 @@ def classify(spec: DeviceSpec) -> DeviceClassification:
         return DeviceClassification(
             DEVICE_UNKNOWN,
             f"Model '{shown}' is a ROG Ally, which was sold with a Ryzen Z1 or a Z1 "
-            f"Extreme, and {cpu_note} does not say which.", "unknown")
+            f"Extreme, and {cpu_note} does not say which.", "unknown", "ROG Ally")
 
     if "RC73XA" in identity:
         return DeviceClassification(DEVICE_ROG_XBOX_ALLY_X,
@@ -297,7 +299,7 @@ def classify(spec: DeviceSpec) -> DeviceClassification:
         return DeviceClassification(
             DEVICE_UNKNOWN,
             f"Model '{shown}' is a ROG Xbox Ally, and {cpu_note} does not say which "
-            f"of the two models.", "unknown")
+            f"of the two models.", "unknown", "ROG Xbox Ally")
 
     return DeviceClassification(
         DEVICE_UNKNOWN,

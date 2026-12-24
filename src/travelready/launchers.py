@@ -396,6 +396,12 @@ class GOGAdapter(LauncherAdapter):
             get_installation=_partial("from the uninstall registry keys"),
         )
 
+    def _detect_installed(self) -> Optional[bool]:
+        from .discovery import _uninstall_entries
+
+        # The same rule that finds GOG games, so the two cannot disagree.
+        return bool(_uninstall_entries(lambda hay, name: "gog" in hay))
+
     def is_authenticated(self, entry: GameEntry) -> Optional[bool]:
         return True         # DRM-free: playing offline needs no account state
 

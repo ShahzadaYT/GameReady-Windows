@@ -187,6 +187,15 @@ def check(games_dir: Optional[Path] = None) -> List[str]:
     return [f"{path.name}: {problem}" for path in files for problem in _load(path)[1]]
 
 
+def can_write_any(games_dir: Optional[Path] = None) -> bool:
+    """Whether any game file names a setting the app could write."""
+    for path in Path(games_dir or GAMES_DIR).glob("*.json"):
+        data, problems = _load(path)
+        if not problems and (data.get("config") or {}).get("keys"):
+            return True
+    return False
+
+
 def _load(path: Path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
