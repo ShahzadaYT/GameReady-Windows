@@ -97,8 +97,9 @@ class Card(tk.Frame):
         self.bind("<space>", lambda _e: self.activate())
 
     def _clicked(self, event) -> None:
-        under = self.winfo_containing(event.x_root, event.y_root)
-        if under is self or getattr(under, "master", None) is self:     # not dragged away
+        # Not dragged away. Geometry, not winfo_containing: that fails under another window.
+        x, y = event.x_root - self.winfo_rootx(), event.y_root - self.winfo_rooty()
+        if 0 <= x < self.winfo_width() and 0 <= y < self.winfo_height():
             self.focus_set()
             self.activate()
 
