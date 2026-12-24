@@ -4,5 +4,5 @@ Reconstructed and upgraded from the shipped GameLaunchTester builds; see
 ``docs/ENGINEERING_ASSESSMENT.md`` for the provenance of this source.
 """
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 APP_NAME = "TravelReady"
