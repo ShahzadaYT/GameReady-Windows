@@ -19,10 +19,7 @@ Commands
 ``settings preset``   choose battery, balanced or performance
 ``catalog check``     validate every game file
 ``settings restore``  restore a configuration backup
-``settings permission``  show or record whether ROG Ally Life may be synced
-``device``            which device this is, and how GameReady decided
-``profile-template``  emit a blank ROG Ally Life profile to fill in
-``profile-import``    validate and install a profile
+``device``            which device this is, and how TravelReady decided
 """
 
 from __future__ import annotations
@@ -38,15 +35,6 @@ from . import (
     doctor as doctor_mod, environment, history, identity as identity_mod,
     launch_tester as lt, launchers, offline, preferences, preparation, prepare_run, readiness,
 )
-from .benchmark import (  # noqa: F401
-    collectors as _benchmark_collectors,
-    models as _benchmark_models,
-    refinement as _benchmark_refinement,
-    runner as _benchmark_runner,
-    stats as _benchmark_stats,
-    store as _benchmark_store,
-    validator as _benchmark_validator,
-)
 from .apppaths import data_file
 from .library import (
     GameEntry, LIBRARY_FILE, SCAN_FOLDERS_FILE, LAUNCHERS, export_games,
@@ -54,22 +42,10 @@ from .library import (
     save_library,
 )
 from .optimiser import catalog as opt_catalog
-from .optimiser import diff as opt_diff
-from .optimiser import profiles as opt_profiles
 from .optimiser import transaction as opt_tx
 from .optimiser.model import (
-    DEVICE_UNKNOWN, KNOWN_DEVICES, TARGET_DEVICE, device_name,
+    DEVICE_UNKNOWN, KNOWN_DEVICES, device_name,
 )
-from .optimiser.rogallylife import SOURCE_BASE, SOURCE_NAME
-from .optimiser.rogallylife import bridge as ral_bridge
-from .optimiser.rogallylife import capability as ral_capability
-from .optimiser.rogallylife import sync as ral_sync
-from .optimiser.rogallylife.cache import ProfileCache
-from .optimiser.rogallylife.client import FetchError, RogAllyLifeClient
-from .optimiser.rogallylife import coverage as ral_coverage
-from .optimiser.rogallylife.select import MODE_BALANCED, OPERATING_MODES
-
-
 def _library_path(args) -> Path:
     return Path(args.library) if getattr(args, "library", None) else data_file(LIBRARY_FILE)
 
@@ -259,7 +235,6 @@ def cmd_ready(args) -> int:
               file=sys.stderr)
         return 2
     env = _environment(args)
-    resolver = _resolver(args)
     if args.game:
         found = identity_mod.find_identity(identities, args.game)
         if found is None:
@@ -271,36 +246,20 @@ def cmd_ready(args) -> int:
                     print(f"  - {i.canonical_title}", file=sys.stderr)
                 return 2
             found = matches[0]
-        print(preparation.assess(found, env=env, resolver=resolver).describe())
+        print(preparation.assess(found, env=env).describe())
         return 0
 
-    reports = preparation.assess_all(identities, env=env, resolver=resolver)
+    reports = preparation.assess_all(identities, env=env)
     counts = preparation.summarise(reports)
-    print(f"{'GAME':<40}{'LAUNCHER':<11}{'READINESS':<22}SETTINGS")
-    print("-" * 88)
+    print(f"{'GAME':<40}{'LAUNCHER':<11}READINESS")
+    print("-" * 73)
     for report in sorted(reports, key=lambda r: (
             preparation.READINESS_ORDER.index(r.readiness), r.game.lower())):
         if args.only and report.readiness != args.only:
             continue
-        cfg_state = getattr(report, "config_state", "")
-        settings_map = {
-            "PREPARATION_COMPLETE": "optimised",
-            "CHANGES_AVAILABLE": "changes",
-            "CONFIG_UNSUPPORTED": "advisory",
-            "CONFIG_NOT_FOUND": "missing cfg",
-            "CONFIG_INSPECTED": "inspected",
-            "PROFILE_AVAILABLE": "profile",
-            "NO_PROFILE": "none",
-            "NOT_CHECKED": "not checked",
-            "PASS": "profile",
-            "WARN": "none",
-            "UNKNOWN": "not checked",
-            "NOT_APPLICABLE": "-",
-        }
-        settings = settings_map.get(cfg_state, settings_map.get(report.settings_state, "-"))
         print(f"{report.game[:39]:<40}{report.launcher:<11}"
-              f"{report.readiness.replace('_', ' '):<22}{settings}")
-    print("-" * 88)
+              f"{report.readiness.replace('_', ' ')}")
+    print("-" * 73)
     print("  ".join(f"{v.replace('_', ' ')}: {counts[v]}"
                     for v in preparation.READINESS_ORDER if counts.get(v)))
     return 0
@@ -334,7 +293,6 @@ def cmd_prepare(args) -> int:
               file=sys.stderr)
         return 2
     env = _environment(args)
-    resolver = _resolver(args)
     options = prepare_run.PrepareOptions(
         launch=not args.no_launch,
         cleanup=not args.no_cleanup,
@@ -366,7 +324,7 @@ def cmd_prepare(args) -> int:
         save_library([by_id.get(e.id, e) for e in _load(args)], _library_path(args))
 
     run = prepare_run.run_preparation(
-        identities, options, env=env, resolver=resolver,
+        identities, options, env=env,
         on_progress=_progress if args.verbose else None, on_game=save_games)
     save_games()
 
@@ -405,24 +363,9 @@ def cmd_rehearse(args) -> int:
 def cmd_report(args) -> int:
     entries = _filtered(_load(args), args)
     games = sorted(_offline_statuses(entries), key=lambda g: g[0].canonical_title.lower())
-    resolver = _resolver(args) if args.settings else None
     print("=" * 60)
     print("TRAVELREADY TRIP REPORT")
     print("=" * 60)
-    if resolver is not None:
-        print()
-        print(f"{'Game':<34}{'Launcher':<11}{'Settings':<14}Offline")
-        print("-" * 72)
-        for identity, status in games:
-            installation = identity.best_installation()
-            if installation is None:
-                continue
-            entry = installation.entry
-            print(f"{identity.canonical_title[:33]:<34}{entry.launcher:<11}"
-                  f"{readiness.settings_state_of(entry, resolver):<14}{status.status}")
-        print()
-        print("Settings and offline status are separate: a game with no published")
-        print("profile can still be taken along.")
     for name in offline.STATUSES:                   # worst first, as in the window
         rows = [g for g in games if g[1].status == name]
         if not rows:
@@ -509,151 +452,6 @@ def _entry_for(args) -> Optional[GameEntry]:
             print(f"  - {entry.name}", file=sys.stderr)
         return None
     return partial[0]
-
-
-def _device_for(args) -> str:
-    """The device class to plan for: ``--device`` when given, else the device
-    this is running on (saved choice, then detection, then unknown)."""
-    chosen = str(getattr(args, "device", "") or "").strip().lower()
-    if chosen and chosen != "auto":
-        return chosen
-    return device_mod.current_device_class()
-
-
-def _resolver(args) -> ral_bridge.SourceResolver:
-    return ral_bridge.SourceResolver(
-        ProfileCache(),
-        target_device=_device_for(args),
-        mode=getattr(args, "mode", None) or MODE_BALANCED,
-        max_watts=getattr(args, "max_watts", None),
-    )
-
-
-def _no_cache_hint() -> str:
-    """What to suggest when nothing is cached, given the sync decision."""
-    return preferences.rogallylife_sync_hint()
-
-
-def cmd_settings_update(args) -> int:
-    """Refresh the local ROG Ally Life cache and report what changed."""
-    if not preferences.rogallylife_sync_allowed():
-        from .optimiser.rogallylife.client import NOT_PERMITTED_MESSAGE
-
-        print(NOT_PERMITTED_MESSAGE, file=sys.stderr)
-        return 4
-    cache = ProfileCache()
-    client = RogAllyLifeClient(delay=args.delay)
-    report = ral_sync.sync(
-        client, cache,
-        device_family=ral_bridge.reference_family_for(_device_for(args)),
-        titles=args.game or None, force=args.force, limit=args.limit,
-        progress=_progress if args.verbose else None,
-    )
-    print(report.describe())
-    if report.blocked:
-        print(f"\nThe cache still holds {len(cache.index.entries)} entr(ies) and works "
-              f"offline.\nSource: {SOURCE_BASE}", file=sys.stderr)
-        return 3
-    return 0 if report.ok else 1
-
-
-def cmd_settings_status(args) -> int:
-    """Cache health, match coverage over the library, capability matrix."""
-    cache = ProfileCache()
-    stats = cache.stats()
-    print(f"{SOURCE_NAME} cache")
-    print(f"  location         {stats['root']}")
-    print(f"  cached games     {stats['files']}")
-    print(f"  profiles         {stats['profiles']}")
-    print(f"  last sync        {stats['last_sync'] or 'never'}")
-    print(f"  parser version   {stats['parser_version']}")
-    stale = cache.needs_reparse(ral_sync.PARSER_VERSION)
-    if stale:
-        print(f"  needs re-parse   {len(stale)} (run: travelready settings update --force)")
-
-    entries = _filtered(_load(args), args)
-    if entries:
-        resolver = _resolver(args)
-        counts = {"matched": 0, "review": 0, "no_profile": 0, "no_profiles_published": 0}
-        for resolution in resolver.resolve_all(entries):
-            counts[resolution.status] = counts.get(resolution.status, 0) + 1
-        print(f"\nLibrary coverage ({len(entries)} games)")
-        print(f"  with a profile   {counts['matched']}")
-        print(f"  needs review     {counts['review']}")
-        print(f"  page but no data {counts['no_profiles_published']}")
-        print(f"  no recommendation{counts['no_profile']:>4}")
-
-    if args.capabilities:
-        print()
-        print(ral_capability.describe_matrix())
-    return 0
-
-
-def cmd_settings_coverage(args) -> int:
-    """How much of the library ROG Ally Life covers."""
-    entries = _filtered(_load(args), args)
-    cache = ProfileCache()
-    if cache.index.entries or args.cached_only:
-        report = ral_coverage.build_report(entries, _resolver(args),
-                                           mode=getattr(args, "mode", None))
-    else:
-        print("The ROG Ally Life cache is empty — matching against the observed "
-              f"post-title list instead.\n{_no_cache_hint()}\n", file=sys.stderr)
-        report = ral_coverage.title_only_report(entries)
-    print(report.describe(detail=args.detail))
-    return 0
-
-
-def cmd_settings_search(args) -> int:
-    """Search the cached source data by title."""
-    resolver = _resolver(args)
-    rows = resolver.search(args.term, limit=args.limit)
-    if not rows:
-        print(f"Nothing cached matching '{args.term}'.")
-        print("Run 'travelready settings update' first, or the source has no page for it.")
-        return 2
-    for confidence, game in rows:
-        marker = "auto " if confidence >= 0.90 else "review"
-        print(f"  {confidence:.2f} {marker}  {game.title}")
-        print(f"                {len(game.profiles)} profile(s): "
-              f"{', '.join(game.profile_labels()) or '(none)'}")
-        print(f"                {game.source_url}")
-    return 0
-
-
-def cmd_settings_source(args) -> int:
-    """Show the raw source record and attribution for a game."""
-    entry = _entry_for(args)
-    if entry is None:
-        return 2
-    resolution = _resolver(args).resolve(entry, accept_review=True)
-    if resolution.match is None:
-        print(f"{entry.name}\nNO PROFILE FOUND")
-        print(f"\n{SOURCE_NAME} has no cached recommendation for this game.")
-        print("TravelReady does not substitute settings from any other source.")
-        return 2
-    print(resolution.describe())
-    game = resolution.source_game
-    if game is None:
-        return 0
-    print()
-    print(f"Source:             {game.source_name}")
-    print(f"URL:                {game.source_url}")
-    print(f"Retrieved:          {game.retrieved_at}")
-    print(f"Source last updated:{game.last_updated or 'unknown'}")
-    print(f"Parser version:     {game.parser_version}")
-    print(f"Content hash:       {game.content_hash[:16]}")
-    if game.performance_rating is not None:
-        print(f"Performance rating: {game.performance_rating} ({game.rating_word})")
-    print()
-    print("Published profiles:")
-    for profile in game.profiles:
-        print(f"  {profile.label}")
-        for setting in profile.settings:
-            cap = ral_capability.capability_for(setting.canonical)
-            status = cap.status if cap else "informational"
-            print(f"      {setting.label:28} {setting.value:16} [{status}]")
-    return 0
 
 
 def _preview(args, entry):
@@ -794,32 +592,8 @@ def cmd_settings_restore(args) -> int:
     return 0
 
 
-def cmd_settings_permission(args) -> int:
-    """Show or record whether GameReady may download from ROG Ally Life."""
-    if args.allow and args.deny:
-        print("Choose one of --allow or --deny.", file=sys.stderr)
-        return 2
-    if args.allow or args.deny:
-        prefs = preferences.set_rogallylife_sync(bool(args.allow), args.note or "")
-    else:
-        prefs = preferences.Preferences.load()
-    state = "ON" if prefs.rogallylife_sync_allowed else "OFF"
-    print(f"{SOURCE_NAME} sync: {state}")
-    if prefs.rogallylife_decided_at:
-        print(f"  decided   {prefs.rogallylife_decided_at}")
-    if prefs.rogallylife_note:
-        print(f"  note      {prefs.rogallylife_note}")
-    if not prefs.rogallylife_sync_allowed:
-        print()
-        print("GameReady does not contact rogallylife.com while sync is off. Cached")
-        print("recommendations still work, and 'Open the page' still opens the site")
-        print("in your browser. Turn sync on only once you have the site's permission:")
-        print("  travelready settings permission --allow --note \"<who agreed, when>\"")
-    return 0
-
-
 def cmd_device(args) -> int:
-    """Which device this is, and how GameReady decided."""
+    """Which device this is, and how TravelReady decided."""
     if args.set and args.auto:
         print("Choose one of --set or --auto.", file=sys.stderr)
         return 2
@@ -851,40 +625,6 @@ def cmd_device(args) -> int:
     return 0
 
 
-def cmd_profile_template(args) -> int:
-    device = args.device
-    if not device:
-        current = device_mod.current_device_class()
-        device = current if current in KNOWN_DEVICES else TARGET_DEVICE
-    print(json.dumps(opt_profiles.blank_profile_template(args.game, device), indent=2))
-    print(f"\n# Fill in from {opt_profiles.rog_ally_life_search_url(args.game)}",
-          file=sys.stderr)
-    return 0
-
-
-def cmd_profile_import(args) -> int:
-    try:
-        path = opt_profiles.import_profile_file(Path(args.path))
-    except opt_profiles.ProfileError as exc:
-        print(f"Profile rejected: {exc}", file=sys.stderr)
-        return 1
-    print(f"Installed {path}")
-    return 0
-
-
-def cmd_profile_list(args) -> int:
-    store = opt_profiles.ProfileStore.load()
-    for error in store.errors:
-        print(f"! {error}", file=sys.stderr)
-    if not store.profiles:
-        print("No ROG Ally Life profiles are installed.")
-        print("Add one with: travelready profile-template \"<Game>\" > game.json")
-        return 0
-    for profile in store.profiles:
-        print(f"{profile.game_name} [{profile.device}] - {profile.attribution}")
-    return 0
-
-
 # --------------------------------------------------------------------------
 # parser
 # --------------------------------------------------------------------------
@@ -910,7 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--launcher", choices=LAUNCHERS)
         p.add_argument("--name", help="substring match on the game name")
 
-    p = sub.add_parser("device", help="which device this is, and how GameReady decided")
+    p = sub.add_parser("device", help="which device this is, and how TravelReady decided")
     p.add_argument("--set", metavar="CLASS",
                    help=f"choose the device yourself ({', '.join(KNOWN_DEVICES)})")
     p.add_argument("--auto", action="store_true", help="return to automatic detection")
@@ -935,8 +675,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", choices=list(preparation.READINESS_ORDER),
                    help="show only games with this verdict")
     p.add_argument("--offline", action="store_true")
-    p.add_argument("--mode", choices=list(OPERATING_MODES), default=MODE_BALANCED)
-    p.add_argument("--max-watts", type=int)
     p.set_defaults(func=cmd_ready)
 
     p = sub.add_parser("launchers", help="what each launcher supports")
@@ -977,8 +715,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reverify", action="store_true",
                    help="re-verify games that already passed")
     p.add_argument("--offline", action="store_true")
-    p.add_argument("--mode", choices=list(OPERATING_MODES), default=MODE_BALANCED)
-    p.add_argument("--max-watts", type=int)
     p.set_defaults(func=cmd_prepare)
 
     p = sub.add_parser("rehearse",
@@ -990,10 +726,6 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="trip report")
     add_filters(p)
     add_trip(p)
-    p.add_argument("--settings", action="store_true",
-                   help="include a ROG Ally Life settings column")
-    p.add_argument("--mode", choices=list(OPERATING_MODES), default=MODE_BALANCED)
-    p.add_argument("--max-watts", type=int)
     p.set_defaults(func=cmd_report)
 
     p = sub.add_parser("history", help="recent results")
@@ -1026,15 +758,6 @@ def build_parser() -> argparse.ArgumentParser:
     settings = sub.add_parser("settings", help="game settings optimisation")
     ssub = settings.add_subparsers(dest="settings_command", required=True)
 
-    def add_mode(p_):
-        p_.add_argument("--mode", choices=list(OPERATING_MODES), default=MODE_BALANCED,
-                        help="which published profile to prefer")
-        p_.add_argument("--max-watts", type=int,
-                        help="never choose a profile above this wattage")
-        p_.add_argument("--device", choices=["auto", *KNOWN_DEVICES, DEVICE_UNKNOWN],
-                        default="auto",
-                        help="plan for this device instead of the one detected")
-
     def add_preset(p_):
         p_.add_argument("game")
         p_.add_argument("--preset", choices=opt_catalog.PRESETS,
@@ -1048,40 +771,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp = ssub.add_parser("show", help="current vs proposed (writes no game file)")
     add_preset(sp)
     sp.set_defaults(func=cmd_settings_show)
-
-    sp = ssub.add_parser("update", help=f"refresh the {SOURCE_NAME} cache")
-    sp.add_argument("game", nargs="*", help="limit to games whose title contains this")
-    sp.add_argument("--force", action="store_true", help="re-fetch even if unchanged")
-    sp.add_argument("--limit", type=int, help="stop after this many posts")
-    sp.add_argument("--delay", type=float, default=1.0,
-                    help="seconds between requests (never below the site's Crawl-delay)")
-    sp.set_defaults(func=cmd_settings_update)
-
-    sp = ssub.add_parser("status", help="cache health and library coverage")
-    add_filters(sp)
-    add_mode(sp)
-    sp.add_argument("--capabilities", action="store_true",
-                    help="also print the settings capability matrix")
-    sp.set_defaults(func=cmd_settings_status)
-
-    sp = ssub.add_parser("coverage", help="how much of the library the source covers")
-    add_filters(sp)
-    add_mode(sp)
-    sp.add_argument("--detail", action="store_true", help="list every game")
-    sp.add_argument("--cached-only", action="store_true",
-                    help="never fall back to the observed title list")
-    sp.set_defaults(func=cmd_settings_coverage)
-
-    sp = ssub.add_parser("search", help="search the cached source data")
-    sp.add_argument("term")
-    sp.add_argument("--limit", type=int, default=10)
-    add_mode(sp)
-    sp.set_defaults(func=cmd_settings_search)
-
-    sp = ssub.add_parser("source", help="the raw source record and attribution")
-    sp.add_argument("game")
-    add_mode(sp)
-    sp.set_defaults(func=cmd_settings_source)
 
     sp = ssub.add_parser("dry-run", help="print the exact diff a write would make")
     add_preset(sp)
@@ -1106,27 +795,6 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--list", action="store_true")
     sp.add_argument("--yes", action="store_true")
     sp.set_defaults(func=cmd_settings_restore)
-
-    sp = ssub.add_parser("permission",
-                         help=f"show or record whether {SOURCE_NAME} may be synced (off by default)")
-    sp.add_argument("--allow", action="store_true",
-                    help="record that you have permission to sync from the site")
-    sp.add_argument("--deny", action="store_true", help="turn sync off again")
-    sp.add_argument("--note", help="who gave permission and when, for your records")
-    sp.set_defaults(func=cmd_settings_permission)
-
-    p = sub.add_parser("profile-template", help="blank ROG Ally Life profile")
-    p.add_argument("game")
-    p.add_argument("--device", choices=list(KNOWN_DEVICES),
-                   help="device the page is for (default: this device if recognised)")
-    p.set_defaults(func=cmd_profile_template)
-
-    p = sub.add_parser("profile-import", help="validate and install a profile")
-    p.add_argument("path")
-    p.set_defaults(func=cmd_profile_import)
-
-    p = sub.add_parser("profile-list", help="installed profiles")
-    p.set_defaults(func=cmd_profile_list)
 
     return parser
 

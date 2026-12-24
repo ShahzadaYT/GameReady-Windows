@@ -16,7 +16,6 @@ Events
 ``LIBRARY_CHANGED``      the entry list was replaced — identities and readiness
                          are gone and will be recomputed on next access
 ``SCAN_COMPLETED``       a discovery scan finished (carries the counts)
-``SOURCE_SYNC_COMPLETED`` the recommendation cache changed
 ``READINESS_CHANGED``    one or more preparation verdicts changed
 ``SELECTION_CHANGED``    the set of selected games changed
 ``FILTER_CHANGED``       the visible subset changed (tab, search or filter)
@@ -43,13 +42,12 @@ from .library import GameEntry
 
 LIBRARY_CHANGED = "LibraryChanged"
 SCAN_COMPLETED = "ScanCompleted"
-SOURCE_SYNC_COMPLETED = "SettingsSyncCompleted"
 READINESS_CHANGED = "ReadinessChanged"
 SELECTION_CHANGED = "GameSelectionChanged"
 FILTER_CHANGED = "FilterChanged"
 STATUS_CHANGED = "StatusChanged"
 
-EVENTS = (LIBRARY_CHANGED, SCAN_COMPLETED, SOURCE_SYNC_COMPLETED,
+EVENTS = (LIBRARY_CHANGED, SCAN_COMPLETED,
           READINESS_CHANGED, SELECTION_CHANGED, FILTER_CHANGED, STATUS_CHANGED)
 
 
@@ -99,11 +97,9 @@ FILTER_READY = "Ready"
 FILTER_WARNINGS = "Warnings"
 FILTER_ACTION = "Action required"
 FILTER_UNKNOWN = "Cannot determine"
-FILTER_WITH_SETTINGS = "Settings available"
-FILTER_WITHOUT_SETTINGS = "No settings"
 
 FILTERS = (FILTER_ALL, FILTER_READY, FILTER_WARNINGS, FILTER_ACTION,
-           FILTER_UNKNOWN, FILTER_WITH_SETTINGS, FILTER_WITHOUT_SETTINGS)
+           FILTER_UNKNOWN)
 
 _FILTER_TO_READINESS = {
     FILTER_READY: preparation.READY,
@@ -115,10 +111,9 @@ _FILTER_TO_READINESS = {
 SORT_NAME = "Name"
 SORT_LAUNCHER = "Launcher"
 SORT_READINESS = "Readiness"
-SORT_SETTINGS = "Settings"
 SORT_LAST_TESTED = "Last tested"
 
-SORTS = (SORT_NAME, SORT_LAUNCHER, SORT_READINESS, SORT_SETTINGS, SORT_LAST_TESTED)
+SORTS = (SORT_NAME, SORT_LAUNCHER, SORT_READINESS, SORT_LAST_TESTED)
 
 
 @dataclass
@@ -146,11 +141,9 @@ class AppState:
     invalidate — the setter does.
     """
 
-    def __init__(self, *, environment: Optional[Environment] = None,
-                 resolver=None) -> None:
+    def __init__(self, *, environment: Optional[Environment] = None) -> None:
         self.bus = EventBus()
         self.environment = environment
-        self.resolver = resolver
 
         self._entries: List[GameEntry] = []
         self._identities: Optional[List[GameIdentity]] = None
@@ -197,13 +190,6 @@ class AppState:
                     self._reports.pop(key, None)
         self.bus.publish(READINESS_CHANGED, None)
 
-    def source_synced(self, report=None) -> None:
-        """The recommendation cache changed: readiness depends on it."""
-        with self._lock:
-            self._reports.clear()
-        self.bus.publish(SOURCE_SYNC_COMPLETED, report)
-        self.bus.publish(READINESS_CHANGED, None)
-
     def scan_completed(self, entries: Sequence[GameEntry], result: ScanResult) -> None:
         """Apply a scan's results and announce it in one step.
 
@@ -242,8 +228,7 @@ class AppState:
             cached = self._reports.get(identity.key)
             if cached is not None:
                 return cached
-        report = preparation.assess(identity, env=self.environment,
-                                    resolver=self.resolver)
+        report = preparation.assess(identity, env=self.environment)
         with self._lock:
             self._reports[identity.key] = report
         return report
@@ -295,10 +280,6 @@ class AppState:
         wanted = _FILTER_TO_READINESS.get(self.filter)
         if wanted is not None:
             return report.readiness == wanted
-        if self.filter == FILTER_WITH_SETTINGS:
-            return report.settings_state == preparation.PASS
-        if self.filter == FILTER_WITHOUT_SETTINGS:
-            return report.settings_state != preparation.PASS
         return True
 
     def _sorted(self, rows: Sequence[GameIdentity]) -> List[GameIdentity]:
@@ -308,10 +289,6 @@ class AppState:
         if self.sort == SORT_READINESS:
             order = {v: n for n, v in enumerate(preparation.READINESS_ORDER)}
             return sorted(rows, key=lambda i: (order.get(self.report_for(i).readiness, 9),
-                                               i.canonical_title.lower()))
-        if self.sort == SORT_SETTINGS:
-            rank = {preparation.PASS: 0, preparation.WARN: 1, preparation.UNKNOWN: 2}
-            return sorted(rows, key=lambda i: (rank.get(self.report_for(i).settings_state, 3),
                                                i.canonical_title.lower()))
         if self.sort == SORT_LAST_TESTED:
             def age(i: GameIdentity):
@@ -359,10 +336,6 @@ class AppState:
 
     def select_by_readiness(self, verdict: str) -> None:
         self.select_where(lambda i: self.report_for(i).readiness == verdict)
-
-    def select_with_settings(self, present: bool = True) -> None:
-        self.select_where(
-            lambda i: (self.report_for(i).settings_state == preparation.PASS) is present)
 
     def _prune_selection(self) -> None:
         """Drop selected games that no longer exist, quietly and safely."""

@@ -30,18 +30,16 @@ from ..library import GameEntry
 from ..textnorm import atomic_write, squash
 from . import transaction as tx
 from .configio import ConfigError, load_document
+from .deckverified import (
+    _parse_int, _parse_kv_settings, _strip_html_lines, default_json_fetcher,
+    lookup_steam_appid, source_cache_dir,
+)
 from .model import (
     DEVICE_LEGION_GO, DEVICE_ROG_ALLY, DEVICE_ROG_ALLY_X, DEVICE_ROG_ALLY_Z1,
     DEVICE_ROG_XBOX_ALLY, DEVICE_ROG_XBOX_ALLY_X, DEVICE_STEAM_DECK,
     KNOWN_GAME_SETTINGS, SAFE, ChangePlan, ProposedChange, SettingValue,
 )
 from .safety import ALLOWED_CONFIG_SUFFIXES, classify_path, classify_setting
-from .sources.adapters import (
-    _parse_int, _parse_kv_settings, _strip_html_lines, default_json_fetcher,
-)
-from .sources.aggregator import source_cache_dir
-from .sources.identity_resolver import _lookup_steam_appid_online
-
 GAMES_DIR = resource_dir() / "optimiser" / "data" / "games"
 
 PRESETS = ("battery", "balanced", "performance")
@@ -187,6 +185,15 @@ def check(games_dir: Optional[Path] = None) -> List[str]:
     if not files:
         return [f"{directory}: no game files found."]
     return [f"{path.name}: {problem}" for path in files for problem in _load(path)[1]]
+
+
+def can_write_any(games_dir: Optional[Path] = None) -> bool:
+    """Whether any game file names a setting the app could write."""
+    for path in Path(games_dir or GAMES_DIR).glob("*.json"):
+        data, problems = _load(path)
+        if not problems and (data.get("config") or {}).get("keys"):
+            return True
+    return False
 
 
 def _load(path: Path):
@@ -379,9 +386,9 @@ def lookup_appid(title: str, *, fetcher=default_json_fetcher,
     appid, asked = known.get(key, ["", 0])
     if appid or time.time() - asked < _CACHE_DAYS * 86400 or not online or _network_down:
         return appid
-    found, _ = _lookup_steam_appid_online(
-        title.replace("\u2122", "").replace("\u00ae", ""), exact=True,
-        fetcher=lambda url, timeout: _get(fetcher, url, timeout))
+    found = lookup_steam_appid(
+        title.replace("\u2122", "").replace("\u00ae", ""),
+        lambda url, timeout: _get(fetcher, url, timeout))
     if not _network_down:          # a failure is not "no such game"
         known[key] = [found, time.time()]
         _store(cache, known)
@@ -601,7 +608,7 @@ def _plan(entry: GameEntry, result: Preview) -> ChangePlan:
         for r in result.rows if r.changed
     ]
     return ChangePlan(entry.name, changes=changes, config_files=[result.file_path],
-                      target_device=result.device, file_values=True)
+                      target_device=result.device)
 
 
 def undo(entry: GameEntry, *, games_dir: Optional[Path] = None, table=None,

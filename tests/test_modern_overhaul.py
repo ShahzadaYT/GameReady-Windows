@@ -1,22 +1,8 @@
-"""End-to-end tests for the TravelReady 5-section UI overhaul & safe apply/rollback."""
+"""A launch test closes the games it started and nothing else."""
 
 from __future__ import annotations
 
-from pathlib import Path
-from unittest.mock import patch
-
-import pytest
-import tkinter as tk
-
-from travelready.library import GameEntry, save_library
-from travelready.optimiser import model as opt_model
-from travelready.optimiser import transaction as opt_tx
-from travelready.optimiser.sources import (
-    HIERARCHY_COMMUNITY_HANDHELD,
-    DiscoveredProfile,
-    DiscoveryReport,
-    SourceCheckStatus,
-)
+from travelready.library import GameEntry
 
 
 def test_launch_tester_closes_preexisting_and_secondary_processes():

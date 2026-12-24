@@ -187,7 +187,7 @@ class PrepareOptions:
 
 
 def plan_run(identities: Sequence[GameIdentity], options: PrepareOptions,
-             *, env=None, resolver=None) -> tuple:
+             *, env=None) -> tuple:
     """Decide what this run will touch. Returns ``(targets, skipped)``.
 
     A game is skipped, with the reason recorded, when TravelReady cannot close
@@ -297,7 +297,7 @@ def run_rehearsal(identities: Sequence[GameIdentity], *,
 
 
 def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
-                    *, env=None, resolver=None,
+                    *, env=None,
                     launcher: Optional[Callable] = None,
                     on_progress: Optional[Callable[[str], None]] = None,
                     stop_event=None,
@@ -324,8 +324,7 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
         note(f"Resuming: {run.completed} of {run.total} already done.")
         run.status = STATUS_RUNNING
     else:
-        targets, skipped = plan or plan_run(identities, options, env=env,
-                                            resolver=resolver)
+        targets, skipped = plan or plan_run(identities, options, env=env)
         planned = [i.key for i in targets]
         # A run of a few games must not forget what the last one saw of the others.
         causes = {k: v for k, v in (run.causes if run else {}).items()
@@ -362,7 +361,7 @@ def run_preparation(identities: Sequence[GameIdentity], options: PrepareOptions,
         identity = targets[id(entry)]
         if getattr(result, "status", "") == "PASS" and identity.key not in run.started:
             run.started.append(identity.key)
-        report = assess(identity, env=env, resolver=resolver)
+        report = assess(identity, env=env)
         error = errors.pop(identity.key, "")
         if error:
             report.actions.append(f"Preparation raised an error: {error}")

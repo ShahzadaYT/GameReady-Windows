@@ -1,13 +1,13 @@
 # Architecture
 
 ```
-run.py                      entry point (GUI by default, CLI with arguments)
+run.py                      entry point (the window by default, the CLI with arguments)
 src/travelready/
   textnorm.py               shared text/path primitives and the atomic write
   apppaths.py               where TravelReady keeps its own data
   environment.py            what this machine can actually check
   device.py                 which device this is: read-only probe + classification
-  preferences.py            device choice and the ROG Ally Life sync decision
+  preferences.py            device choice, trip dates, presets
   library.py                GameEntry, versioned persistence, migration, merging
   classification.py         GAME / APPLICATION / LAUNCHER / UTILITY / SYSTEM
   identity.py               GameIdentity owning Installations
@@ -15,16 +15,26 @@ src/travelready/
   processes.py              read-only process inspection + guarded termination
   discovery.py              read-only discovery from every launcher
   launch_tester.py          launch + multi-signal verification state machine
+  anticheat.py              protected / clear / unknown, with a reason
+  offline.py                the trip, each store's rules and the offline status
   preparation.py            per-game checks, states and readiness verdicts
-  prepare_run.py            Prepare-for-Travel as a persisted, resumable run
-  readiness.py              tabs, staleness, settings state
+  prepare_run.py            Prepare and Rehearse as persisted, resumable runs
+  readiness.py              tabs and staleness
+  appstate.py               owns the library and everything derived from it
+  tasks.py                  background work: succeeded, cancelled or failed
   doctor.py                 diagnostics, and safe repair of local state only
   history.py                test-result history
-  cli.py                    full command-line interface
-  gui_app.py                tkinter interface, sized for a 7" touchscreen
-  optimiser/                the settings engine (read-only except transaction)
-    evidence.py             does a profile's evidence cover this device?
-    rogallylife/            the recommendation source adapter
+  cli.py                    command-line interface
+  gui_app.py                starts the window
+  ui/                       the three screens (Trip, Games, Settings) and controller input
+  optimiser/
+    catalog.py              one JSON file per game, three presets, one choice of source
+    deckverified.py         fetch and read Deck Verified reports
+    configio.py             edit config files without disturbing anything else
+    safety.py               what may be written, and what is refused
+    evidence.py             does a recommendation's evidence cover this device?
+    transaction.py          the only module that writes a game's file
+    data/games/             the per-game files
 ```
 
 ## Device identity and evidence
@@ -45,12 +55,6 @@ for the device TravelReady is running on, never for a fixed model.
 * `optimiser/evidence.py` matches a profile's `evidenced_on` devices to the
   target in four tiers. Only `same_device` can be SAFE; a same-APU sibling is
   CAUTION (shown, never applied); anything further is MANUAL.
-* A synced post records the devices the *source* says it tested on
-  (`FAMILY_EVIDENCE`), separately from the devices it is a reference for
-  (`FAMILY_MEMBERS`).
-
-The ROG Ally Life client refuses every live request until the user records
-permission in `preferences.py`; see `docs/ROGALLYLIFE.md`.
 
 ## Seven rules shape the layout
 
@@ -61,10 +65,8 @@ permission in `preferences.py`; see `docs/ROGALLYLIFE.md`.
 `LIVE_GAME_REQUIRED`, `LAUNCHER_REQUIRED`). A check whose requirement this
 machine cannot satisfy returns `UNKNOWN` with the reason — never `FAIL`.
 
-This is not fastidiousness. Both regressions this project has fixed were
-exactly this error: a 90-second EA timeout reporting `TIMEOUT` when the truth
-was "there was never anything to look for", and an unsynced recommendation
-cache reporting "No profile" when the truth was "we have not looked".
+This is not fastidiousness. A 90-second EA timeout once reported `TIMEOUT` when
+the truth was "there was never anything to look for".
 
 ### 2. Launch capability is not verification capability
 
@@ -87,13 +89,12 @@ EA regression rested on.
 
 `identity.py` groups the flat `GameEntry` list into `GameIdentity` objects
 owning `Installation`s. It is a **view** — the stored form is unchanged and
-nothing migrates. A ROG Ally Life recommendation is about the game, so one game
-installed from Steam and Xbox looks up one recommendation, not two.
+nothing migrates. A game installed from Steam and Xbox is one row, not two.
 
 ### 5. Platform access sits behind a seam
 
-`ProcessTable`, `RogAllyLifeClient` and `run_test` all take their platform
-dependencies as parameters, so the detection state machine, the sync and the
+`ProcessTable` and `run_test` take their platform dependencies as parameters,
+and `catalog` takes its fetcher, so the detection state machine, the presets and the
 preparation orchestrator are unit-tested off Windows. `textnorm.as_path` parses
 Windows paths on any host, so the tests exercise the logic the device runs.
 
@@ -109,8 +110,7 @@ derived from it, and the only way to change the library is `set_entries`,
 which drops the derived caches and publishes an event. A handler cannot forget
 to invalidate, because handlers do not invalidate.
 
-Views subscribe to `LibraryChanged`, `ScanCompleted`, `SettingsSyncCompleted`,
-`ReadinessChanged`, `GameSelectionChanged`, `FilterChanged` and
+Views subscribe to `LibraryChanged`, `ScanCompleted`, `ReadinessChanged`, `GameSelectionChanged`, `FilterChanged` and
 `StatusChanged`. None of them keeps a copy of anything. Readiness is still
 computed once per game and cached — a repaint that re-assessed 149 games on
 the UI thread is what made tab switching slow — but the cache belongs to the
@@ -122,7 +122,7 @@ sorting and bulk selection, is tested without a display.
 ### 7. Long work is cancellable and bounded, and says which of three things happened
 
 Every background operation runs through one `TaskRunner`: scanning, launch
-testing, preparation, source refresh. Each ends as exactly one of `SUCCEEDED`,
+testing and preparation. Each ends as exactly one of `SUCCEEDED`,
 `CANCELLED` or `FAILED`, and those are never collapsed. A worker that returns
 normally after a cancel is reported cancelled, not complete — reporting
 success would claim a full run over partial data.
@@ -130,12 +130,6 @@ success would claim a full run over partial data.
 Exceptions are caught at the thread boundary and delivered to a callback with
 their traceback. Nothing logs-and-continues, because an exception escaping a
 worker thread vanishes into stderr and leaves the window spinning.
-
-Network work additionally carries a `Budget`: a deadline plus the cancel flag,
-checked *inside* requests rather than only between them, and clipping both the
-socket timeout and any retry backoff. A run that stops early saves what it has
-and reports a partial result. That is rule 1 again in a different costume: "we
-could not finish" must never be shown as "there is nothing there".
 
 ## The preparation model
 
@@ -150,9 +144,7 @@ Verdict READY · READY_WITH_WARNINGS · ACTION_REQUIRED · NOT_READY
 ```
 
 Checks: installed, launcher present, launch target valid, verification signal,
-launcher sign-in, first successful online launch, offline support, and
-recommendation availability. The settings check never blocks a verdict — a game
-with no published profile is still ready to travel.
+launcher sign-in, first successful online launch and offline support.
 
 No check reads credentials, tokens or licence state. Where a launcher exposes
 no supported read-only way to tell whether it is signed in, the answer is
@@ -169,12 +161,19 @@ raising an error does not end the run.
 
 Settings are deliberately not applied by a run. Changing a game's configuration
 is a separate, explicitly approved transaction; burying it in a 149-game batch
-would be the silent modification the settings engine exists to prevent. A test
+would be the silent modification the settings code exists to prevent. A test
 asserts this on the syntax tree.
 
-## The settings engine
+## Graphics settings
 
-Unchanged by this pass except to route through the shared primitives.
-`optimiser/transaction.py` remains the only component that writes, and
-`tests/test_readonly.py` still proves the read-only half writes nothing, by
-byte-level snapshot and by a guard that fails any write-mode `open()`.
+`optimiser/catalog.py` chooses, for one game and one preset, in this order: a
+preset in the game's own file tested on this chip class, a Deck Verified report
+from the same or a slower chip, then an estimate, labelled as one. Only keys
+listed in the game's file under `optimiser/data/games/` can be written, and only
+through `transaction.py`. No shipped file lists a key yet, so today every preset
+is advice to set in the game's menu. `travelready catalog check` validates the
+files.
+
+`tests/test_readonly.py` proves that looking at a game's settings writes
+nothing, by byte-level snapshot and by a guard that fails any write-mode
+`open()`.

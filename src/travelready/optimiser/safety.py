@@ -325,7 +325,7 @@ def classify_device(profile_device: Union[str, Sequence[str]],
     """A recommendation only applies to hardware its evidence covers.
 
     ``profile_device`` is the device class, or classes, the profile was
-    evidenced on; ``target_device`` the class GameReady is running on. Only an
+    evidenced on; ``target_device`` the class TravelReady is running on. Only an
     exact match is SAFE. A same-APU sibling is CAUTION (shown, never applied),
     anything further away MANUAL, and a profile naming no recognised device
     RESEARCH_REQUIRED. See :mod:`travelready.optimiser.evidence`.

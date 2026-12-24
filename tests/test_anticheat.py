@@ -15,13 +15,11 @@ from pathlib import Path
 
 import pytest
 
+from helpers import settings_plan
 from travelready import anticheat as ac
 from travelready import launch_tester as lt
 from travelready.library import GameEntry
 from travelready.optimiser import transaction as T
-from travelready.optimiser.diff import build_plan
-from travelready.optimiser.inspector import Inspection, read_config_file
-from travelready.optimiser.profiles import GameProfile, Recommendation
 from travelready.processes import FakeProcessTable, ProcInfo, WindowsProcessTable
 
 INI = b"[ScalabilityGroups]\r\nsg.ShadowQuality=3\r\n"
@@ -45,12 +43,7 @@ def config_file(tmp_path, project="MyGame"):
 
 
 def apply(tmp_path, entry, config):
-    profile = GameProfile(
-        game_name=entry.name, device="rog_ally_x", source="test",
-        source_url="https://example.invalid/p", source_date="2026-02-01",
-        recommendations=[Recommendation("shadow_quality", "Medium")])
-    plan = build_plan(entry, profile, Inspection(game_name=entry.name,
-                                                 files=[read_config_file(str(config))]))
+    plan = settings_plan(entry, config, only=("shadow_quality",))
     approved = plan.applicable()
     assert approved, "the plan must offer a change, or the refusal proves nothing"
     for change in approved:
@@ -111,13 +104,8 @@ def test_a_game_with_no_folder_to_scan_is_refused(tmp_path, install_dir):
 def test_a_plan_for_another_game_is_refused(tmp_path):
     """A clean game's identity must not carry a protected game's plan through."""
     config = config_file(tmp_path, "FortniteGame")
-    profile = GameProfile(
-        game_name="Fortnite", device="rog_ally_x", source="test",
-        source_url="https://example.invalid/p", source_date="2026-02-01",
-        recommendations=[Recommendation("shadow_quality", "Medium")])
     fortnite = GameEntry(name="Fortnite", launcher="epic")
-    plan = build_plan(fortnite, profile, Inspection(game_name="Fortnite",
-                                                    files=[read_config_file(str(config))]))
+    plan = settings_plan(fortnite, config, only=("shadow_quality",))
     for change in plan.applicable():
         change.approved = True
     other = GameEntry(name="My Game", launcher="steam", install_dir=str(game_folder(tmp_path)))

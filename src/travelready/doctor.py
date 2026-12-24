@@ -18,11 +18,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, List, Optional
 
 from . import __version__
 from .apppaths import backups_dir, data_dir, data_file
-from .environment import Environment, current, probe_network
+from .environment import Environment, current
 from .library import LIBRARY_FILE, GameEntry, identity_key, load_library
 
 OK = "OK"
@@ -147,22 +147,13 @@ def _check_application(report: DoctorReport) -> None:
 
 
 def _check_environment(report: DoctorReport, env: Environment) -> None:
-    from .preferences import rogallylife_sync_allowed
-
     section = "Environment"
-    sync_on = rogallylife_sync_allowed()
     for name, capability in env.summary().items():
         status = OK if capability else WARN
         hint = ""
         if not capability:
             if name == "Windows":
                 hint = "Discovery, launching and verification need Windows."
-            elif name == "Internet":
-                if sync_on:
-                    hint = "Run 'travelready settings update' when you are online."
-                else:
-                    # Not contacting the site is the chosen behaviour, not a fault.
-                    status = INFO
             elif name == "ROG Ally":
                 hint = ("If this is a supported handheld, choose it with "
                         "'travelready device --set <device>' or in Settings.")
@@ -294,79 +285,13 @@ def _check_library(report: DoctorReport, library_path: Optional[Path]) -> None:
                    fix_hint="Re-scan to resolve executables, or set process names.")
 
 
-def _check_source(report: DoctorReport, env: Environment) -> None:
-    from .optimiser.rogallylife import SOURCE_NAME
-    from .optimiser.rogallylife.cache import ProfileCache
-    from .optimiser.rogallylife.parser import PARSER_VERSION
-
-    from .preferences import Preferences
-
-    section = SOURCE_NAME
-    prefs = Preferences.load()
-    sync_on = prefs.rogallylife_sync_allowed
-    if sync_on:
-        decided = f" ({prefs.rogallylife_decided_at})" if prefs.rogallylife_decided_at else ""
-        report.add(section, "Sync permission", INFO, f"on{decided}")
-    else:
-        report.add(section, "Sync permission", INFO,
-                   "off: GameReady does not download from the site",
-                   fix_hint=("Turn it on only once you have the site's permission: "
-                             "'travelready settings permission --allow'."))
-    cache = ProfileCache()
-    stats = cache.stats()
-    if not stats["files"]:
-        report.add(section, "Cached recommendations", WARN if sync_on else INFO, "none",
-                   fix_hint=("Run 'travelready settings update' while you are online."
-                             if sync_on else ""))
-    else:
-        report.add(section, "Cached recommendations", OK,
-                   f"{stats['files']} games, {stats['profiles']} profiles")
-    report.add(section, "Last sync", INFO if (stats["last_sync"] or not sync_on) else WARN,
-               stats["last_sync"] or "never")
-    report.add(section, "Parser version", INFO, str(PARSER_VERSION))
-
-    stale = cache.needs_reparse(PARSER_VERSION)
-    if stale:
-        finding = report.add(
-            section, "Entries from an older parser", WARN, str(len(stale)),
-            fix_hint="Run 'travelready settings update --force' to re-read them.")
-        finding.repair = lambda: (_mark_stale(cache, stale),
-                                  f"marked {len(stale)} entries for re-fetch")[1]
-    else:
-        report.add(section, "Entries from an older parser", OK, "none")
-
-    if not sync_on:
-        report.add(section, "Source reachable", INFO, "not checked while sync is off")
-    elif not (source := probe_network()):
-        report.add(section, "Source reachable", WARN, source.detail,
-                   fix_hint="Cached profiles still work offline.")
-    else:
-        report.add(section, "Source reachable", OK, source.detail)
-
-
-def _mark_stale(cache, keys: Sequence[str]) -> None:
-    """Force a re-fetch by clearing the recorded hashes, not the data."""
-    for key in keys:
-        record = cache.index.entries.get(key)
-        if record:
-            record["content_hash"] = ""
-    cache.save_index()
-
-
 def _check_settings(report: DoctorReport) -> None:
-    from .optimiser.inspector import KNOWN_SCHEMAS
-    from .optimiser.rogallylife.capability import CAPABILITIES
     from .optimiser.safety import ALLOWED_CONFIG_SUFFIXES
     from .optimiser.transaction import list_backups
 
     section = "Settings"
     report.add(section, "Config formats understood", INFO,
                ", ".join(sorted(ALLOWED_CONFIG_SUFFIXES)))
-    report.add(section, "Game engines recognised", INFO,
-               ", ".join(s.name for s in KNOWN_SCHEMAS))
-    automatable = sum(1 for c in CAPABILITIES.values() if c.automatable)
-    report.add(section, "Settings that can be applied", INFO,
-               f"{automatable} of {len(CAPABILITIES)} recognised")
     backups = list_backups()
     report.add(section, "Configuration backups", INFO,
                f"{len(backups)} stored in {backups_dir()}")
@@ -418,7 +343,6 @@ def run_doctor(*, env: Optional[Environment] = None,
     _check_device(report, env)
     _check_launchers(report, env)
     _check_library(report, library_path)
-    _check_source(report, env)
     _check_settings(report)
     _check_run_state(report)
     return report

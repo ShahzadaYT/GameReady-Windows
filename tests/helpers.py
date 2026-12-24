@@ -5,6 +5,7 @@ import tempfile
 from pathlib import Path
 
 from travelready import launch_tester as lt
+from travelready.optimiser.model import SAFE, ChangePlan, ProposedChange, SettingValue
 from travelready.processes import FakeProcessTable, ProcInfo
 
 
@@ -61,3 +62,23 @@ def failing_starter(status: str, message: str):
     def _start(entry, command):
         return None, None, status, message
     return _start
+
+
+# What the safety tests change in an Unreal settings file: the file's own key,
+# its section, and the new value as the file spells it.
+UNREAL_CHANGES = {
+    "shadow_quality": ("sg.ShadowQuality", "ScalabilityGroups", "1"),
+    "frame_rate_limit": ("FrameRateLimit", "/Script/Engine.GameUserSettings", "60"),
+}
+
+
+def settings_plan(entry, path, only=tuple(UNREAL_CHANGES)) -> ChangePlan:
+    """A plan shaped like the one the catalog hands to the transaction."""
+    changes = []
+    for setting in only:
+        key, section, value = UNREAL_CHANGES[setting]
+        changes.append(ProposedChange(
+            key=setting, current=SettingValue(setting, None), recommended=value,
+            safety=SAFE, file_path=str(path), section=section, config_key=key))
+    return ChangePlan(entry.name, changes=changes, config_files=[str(path)],
+                      target_device="rog_ally_x")

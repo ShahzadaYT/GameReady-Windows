@@ -11,6 +11,7 @@ from travelready.hardware import classify_gpu_vendor_and_type
 from travelready.library import GameEntry
 from travelready.optimiser import catalog as C
 from travelready.optimiser import transaction as tx
+from travelready.optimiser.deckverified import lookup_steam_appid
 from helpers import FakeProcessTable
 from travelready.preferences import Preferences
 
@@ -452,3 +453,9 @@ def test_undo_walks_back_one_change_at_a_time_and_then_stops(world, presets):
     with pytest.raises(tx.TransactionError):
         C.undo(world.entry, games_dir=world.games, **kw)
     assert world.ini.read_bytes() == ORIGINAL
+
+
+@pytest.mark.parametrize("found", ["Battlefield 2042", "Battlefield V", "Battlefield 6 Demo"])
+def test_a_sequel_or_other_edition_is_not_the_same_game(found):
+    fetch = lambda url, timeout: {"items": [{"id": 9, "name": found}]}
+    assert lookup_steam_appid("Battlefield 6", fetch) == ""

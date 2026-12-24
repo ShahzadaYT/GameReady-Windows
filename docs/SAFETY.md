@@ -85,8 +85,8 @@ plain text. An executable renamed to `.ini` gets no further.
 
 A setting key must appear in `KNOWN_GAME_SETTINGS`. An unknown key is
 RESEARCH_REQUIRED, never SAFE. "It's an .ini file" never by itself makes
-anything safe: the file must also match a `ConfigSchema` TravelReady
-understands.
+anything safe: the key must also be listed in the game's own file under
+`optimiser/data/games/`, which names the config file it lives in.
 
 ### Device-wide settings are manual
 
@@ -105,12 +105,12 @@ device to plan for uses the detected one, and an unrecognised device never
 receives a SAFE change. The check runs again inside the transaction immediately
 before writing.
 
-### No requests to ROG Ally Life without recorded permission
+### Nothing is scraped
 
-The source client refuses every live request, including `robots.txt` and the
-reachability probe, until the user records permission
-(`travelready settings permission --allow`). Device detection reads hardware
-information only, through documented interfaces, and writes nothing.
+The app fetches Deck Verified reports and, to find a game's Steam ID, the Steam
+store search (it sends only the title). It does not fetch rogallylife.com: the
+guide link opens in your browser. Device detection reads hardware information
+only, through documented interfaces, and writes nothing.
 
 ### Process safety
 
@@ -182,10 +182,9 @@ exposes a parameter such as `force`, `ignore_safety` or `allow_blocked`.
 
 ## Read-only by construction
 
-These operations perform **zero writes**: game discovery, profile discovery,
-ROG Ally Life lookup, settings discovery, configuration parsing, current-value
-inspection, recommendation matching, safety classification, diff generation and
-dry-run.
+These operations perform **zero writes** to a game: discovery, configuration
+parsing, current-value reading, the preset preview, safety classification, diff
+generation and dry-run.
 
 `optimiser/transaction.py` is the only module permitted to write.
 `tests/test_readonly.py` proves the separation two ways at once: a byte-level

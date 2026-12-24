@@ -123,6 +123,7 @@ class AppSettings:
     sources: Tuple[Source, ...]
     backups: Tuple[Backup, ...]
     default_preset: str
+    can_write: bool = True           # False: no game file can be written yet
 
 
 class Backend(Protocol):

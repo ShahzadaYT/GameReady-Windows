@@ -356,3 +356,15 @@ def test_windows_specific_attribute_behaviour(tmp_path):
             assert bool(attrs_after & FILE_ATTRIBUTE_READONLY), "Windows read-only attribute must be preserved after restore"
     finally:
         os.chmod(orig, stat.S_IWRITE | stat.S_IREAD)
+
+
+def test_restore_logging_failure_does_not_mask_critical_restore_error(tmp_path):
+    """A backup that cannot be verified is critical even when the log cannot be written."""
+    corrupt_backup = Backup(
+        backup_path=str(tmp_path / "nonexistent.bak"), original_path=str(tmp_path / "orig.ini"),
+        sha256="badhash", created_at="2026-11-10T12:00:00Z", game_name="Corrupt Game", size=100)
+
+    with patch("travelready.optimiser.transaction.record_transaction",
+               side_effect=OSError("Disk full")):
+        with pytest.raises(CriticalRestoreError):
+            restore_game_settings(corrupt_backup, log_path=tmp_path / "tx.log")

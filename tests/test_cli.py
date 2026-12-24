@@ -113,23 +113,6 @@ def test_catalog_check(capsys, tmp_path):
     assert code == 1 and "bad.json" in err
 
 
-def test_settings_update_refuses_without_permission(capsys):
-    code, _, err = run(capsys, "settings", "update")
-    assert code == 4
-    assert "sync is off" in err
-    assert "settings permission --allow" in err
-
-
-def test_settings_permission_records_and_reports_the_decision(capsys):
-    code, out, _ = run(capsys, "settings", "permission")
-    assert code == 0 and "sync: OFF" in out
-    code, out, _ = run(capsys, "settings", "permission", "--allow",
-                       "--note", "emailed the site owner")
-    assert code == 0 and "sync: ON" in out and "emailed the site owner" in out
-    code, out, _ = run(capsys, "settings", "permission", "--deny")
-    assert code == 0 and "sync: OFF" in out
-
-
 def test_device_command_reports_the_device_and_how_it_was_decided(capsys):
     code, out, _ = run(capsys, "device")
     assert code == 0
@@ -154,35 +137,6 @@ def test_settings_show_reports_an_ambiguous_name(capsys, library):
     code, _, err = run(capsys, "--library", library, "-q", "settings", "show", "DOOM", "--offline")
     assert code == 2
     assert "matched" in err
-
-
-def test_profile_template_is_empty_and_attributed(capsys):
-    code, out, _ = run(capsys, "profile-template", "Cyberpunk 2077")
-    template = json.loads(out)
-    assert code == 0
-    assert template["recommendations"] == []
-    assert template["source"] == "ROG Ally Life"
-    assert template["device"] == "rog_ally_x"
-
-
-def test_profile_import_rejects_an_unattributed_profile(capsys, tmp_path):
-    bad = tmp_path / "bad.json"
-    bad.write_text(json.dumps({"game_name": "X", "device": "rog_ally_x",
-                               "recommendations": [{"key": "resolution", "value": "1080p"}]}))
-    code, _, err = run(capsys, "profile-import", str(bad))
-    assert code == 1
-    assert "source" in err
-
-
-def test_profile_import_then_list(capsys, tmp_path):
-    good = tmp_path / "good.json"
-    good.write_text(json.dumps({
-        "game_name": "Test Game", "device": "rog_ally_x", "source": "ROG Ally Life",
-        "source_url": "https://rogallylife.com/test-game",
-        "recommendations": [{"key": "frame_rate_limit", "value": "60"}]}))
-    assert run(capsys, "profile-import", str(good))[0] == 0
-    _, out, _ = run(capsys, "profile-list")
-    assert "Test Game" in out and "rogallylife.com" in out
 
 
 def test_settings_restore_with_no_backups(capsys, library):

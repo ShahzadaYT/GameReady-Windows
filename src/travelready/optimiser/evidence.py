@@ -6,7 +6,7 @@ profile someone recorded by hand names the device it was recorded for. Neither
 says anything about a Ryzen Z1 Ally, which has a third of the GPU, or about an
 Xbox Ally built on a different chip.
 
-So every profile is matched against the device GameReady is running on, and
+So every profile is matched against the device TravelReady is running on, and
 the match has one of four tiers:
 
 ``same_device``   the evidence covers this exact device class
@@ -14,7 +14,7 @@ the match has one of four tiers:
                   (Z1 Extreme Ally <-> Ally X)
 ``same_family``   the same product line on a different APU
                   (Ally X <-> Ryzen Z1 Ally; Xbox Ally X <-> Xbox Ally)
-``other``         anything else, including a device GameReady did not recognise
+``other``         anything else, including a device TravelReady did not recognise
 
 The tier decides the evidence status shown to the user and the safety class
 the device dimension contributes. Only ``same_device`` can ever be SAFE. A
@@ -194,7 +194,7 @@ def match_device(evidence: Union[str, Sequence[str], None], target: str) -> Devi
     """Match a profile's evidence against the device it would run on.
 
     ``evidence`` is the device class (or classes) the profile was evidenced on;
-    ``target`` is the device GameReady is running on, or ``unknown``.
+    ``target`` is the device TravelReady is running on, or ``unknown``.
     """
     if isinstance(evidence, str):
         devices = [evidence] if evidence.strip() else []

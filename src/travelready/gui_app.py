@@ -7,7 +7,7 @@ import sys
 import tkinter as tk
 
 from . import __version__
-from .apppaths import data_dir
+from .apppaths import data_dir, resource_dir
 
 #: Pixels per inch at 100% Windows display scaling.
 BASE_DPI = 96.0
@@ -44,6 +44,10 @@ def build(root: tk.Tk, backend=None, *, gamepad=None):
     backend = backend or EngineBackend()
     root.title(f"TravelReady {__version__}")
     root.configure(bg=THEME.bg_root)
+    try:
+        root.iconbitmap(default=str(resource_dir() / "data" / "app.ico"))
+    except tk.TclError:             # not Windows: .ico is not understood there
+        pass
     width = min(px(root, 1280), root.winfo_screenwidth())
     height = min(px(root, 720), root.winfo_screenheight())
     root.geometry(f"{width}x{height}+0+0")

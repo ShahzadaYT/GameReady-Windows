@@ -10,9 +10,8 @@ each entry conflates things that are not the same:
 
 That conflation has consequences. The supplied library holds the same game
 twice — once launchable, once verifiable — and, before this, one game owned by
-two launchers meant two unrelated rows looking up two unrelated
-recommendations. A ROG Ally Life profile is about the *game*, not about which
-store it came from.
+two launchers meant two unrelated rows. Readiness is about the *game*, not about
+which store it came from.
 
 So this module groups the flat list into :class:`GameIdentity` objects, each
 owning one or more :class:`Installation` records. It is a **view**: the

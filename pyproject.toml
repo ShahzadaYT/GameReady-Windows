@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "travelready"
-version = "0.6.0"
+version = "0.6.1"
 description = "Prepare a Windows gaming handheld for offline travel"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -31,5 +31,5 @@ package-dir = { "" = "src" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-"travelready" = ["data/anticheat/*"]
-"travelready.optimiser" = ["data/profiles/*.md", "data/kb/*.json", "data/games/*.json"]
+"travelready" = ["data/anticheat/*", "data/*.ico"]
+"travelready.optimiser" = ["data/games/*.json"]

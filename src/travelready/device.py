@@ -1,6 +1,6 @@
 """device.py — which device this is, read through documented, read-only interfaces.
 
-Recommendations are evidence about specific hardware, so GameReady has to know
+Recommendations are evidence about specific hardware, so TravelReady has to know
 the hardware it runs on, precisely. "Is this a ROG Ally?" is not precise
 enough: the 2023 ROG Ally (model RC71L) shipped with a Ryzen Z1 Extreme *or* a
 Ryzen Z1 with a third of the GPU, and the ROG Xbox Ally models (RC73) come with
@@ -20,7 +20,7 @@ What is read, all of it read-only and all through documented interfaces:
 A probe that cannot run is recorded in ``problems`` and its fields stay empty:
 "could not read" is never reported as "not present".
 
-Which class the rest of GameReady uses is decided in one place,
+Which class the rest of TravelReady uses is decided in one place,
 :func:`resolve_device`: an explicit ``TRAVELREADY_DEVICE`` environment value,
 then the user's saved choice, then detection, then ``unknown``. Unknown is the
 safe answer — recommendations are then shown for reference and never applied.
@@ -221,11 +221,13 @@ def attach_gpu_memory(spec: DeviceSpec, sizes: Dict[str, int]) -> None:
 
 @dataclass(frozen=True)
 class DeviceClassification:
-    """Which device class this is, and why GameReady thinks so."""
+    """Which device class this is, and why TravelReady thinks so."""
 
     device_class: str
     reason: str
     origin: str = "detected"        # detected | override | environment | unknown
+    #: A handheld line that was recognised when the exact model was not.
+    family: str = ""
 
     @property
     def name(self) -> str:
@@ -279,7 +281,7 @@ def classify(spec: DeviceSpec) -> DeviceClassification:
         return DeviceClassification(
             DEVICE_UNKNOWN,
             f"Model '{shown}' is a ROG Ally, which was sold with a Ryzen Z1 or a Z1 "
-            f"Extreme, and {cpu_note} does not say which.", "unknown")
+            f"Extreme, and {cpu_note} does not say which.", "unknown", "ROG Ally")
 
     if "RC73XA" in identity:
         return DeviceClassification(DEVICE_ROG_XBOX_ALLY_X,
@@ -297,7 +299,7 @@ def classify(spec: DeviceSpec) -> DeviceClassification:
         return DeviceClassification(
             DEVICE_UNKNOWN,
             f"Model '{shown}' is a ROG Xbox Ally, and {cpu_note} does not say which "
-            f"of the two models.", "unknown")
+            f"of the two models.", "unknown", "ROG Xbox Ally")
 
     return DeviceClassification(
         DEVICE_UNKNOWN,
@@ -448,7 +450,7 @@ def probe(*, cim: Optional[Callable[[], Optional[dict]]] = None,
 
 
 # --------------------------------------------------------------------------
-# the device GameReady acts for
+# the device TravelReady acts for
 # --------------------------------------------------------------------------
 
 _CACHED: Optional[DeviceSpec] = None
@@ -468,7 +470,7 @@ def resolve_device(*, spec: Optional[DeviceSpec] = None,
     """The device class every decision uses, and where that answer came from.
 
     Order: ``TRAVELREADY_DEVICE``, the saved preference, detection, unknown. An
-    override naming a class GameReady does not know is ignored, with the reason
+    override naming a class TravelReady does not know is ignored, with the reason
     reported, rather than trusted.
     """
     environ = os.environ if env is None else env
@@ -488,7 +490,7 @@ def resolve_device(*, spec: Optional[DeviceSpec] = None,
         return DeviceClassification(
             detected.device_class,
             f"{detected.reason} (The saved choice '{chosen}' is not a device "
-            f"GameReady knows, so it was ignored.)", detected.origin)
+            f"TravelReady knows, so it was ignored.)", detected.origin)
     return detected
 
 

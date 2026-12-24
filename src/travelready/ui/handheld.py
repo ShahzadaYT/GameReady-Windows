@@ -528,11 +528,18 @@ class HandheldApp(tk.Frame):
         preset.pack(fill="x", pady=(0, px(self, 8)))
         self._presets(preset, data.default_preset,
                       lambda k: self._run(self.backend.set_default_preset, k))
-        optimise = self._button(preset, "Optimise", lambda: self.dialog(
-            "Optimise every game?",
-            "The chosen preset is applied to every game that can be edited safely. "
-            "Each file is backed up first. The other games are listed with the reason.",
-            (("Cancel", None), ("Optimise", lambda: self._run(self.backend.optimise))),
+        if data.can_write:
+            action, question = "Optimise", "Optimise every game?"
+            text = ("The chosen preset is applied to every game that can be edited safely. "
+                    "Each file is backed up first. The other games are listed with the reason.")
+        else:
+            action, question = "Check every game", "Check every game?"
+            text = ("TravelReady cannot change any game's settings by itself yet. This lists "
+                    "each game with the reason. Suggested settings are on each game's page, "
+                    "to set in the game's own menu.")
+        optimise = self._button(preset, action, lambda: self.dialog(
+            question, text,
+            (("Cancel", None), (action, lambda: self._run(self.backend.optimise))),
         ), "optimise", primary=True)
         optimise.pack(fill="x", pady=(px(self, 8), 0))
 

@@ -361,35 +361,6 @@ def test_a_bad_launch_target_fails_with_the_reason():
     assert check.fix
 
 
-def test_settings_unknown_when_the_cache_was_never_synced():
-    """'Not synced' and 'no recommendation' are different facts."""
-    check = prep.assess(_identity(_entry()), env=offline_environment()).check("settings")
-    assert check.outcome == prep.UNKNOWN
-    # Sync is off until the user records permission, so the fix says that.
-    assert "settings permission" in check.fix
-
-
-def test_settings_fix_suggests_an_update_once_sync_is_allowed():
-    from travelready.preferences import set_rogallylife_sync
-
-    set_rogallylife_sync(True, note="test")
-    check = prep.assess(_identity(_entry()), env=offline_environment()).check("settings")
-    assert "settings update" in check.fix
-
-
-def test_settings_check_never_blocks_readiness(monkeypatch):
-    from datetime import datetime, timezone
-
-    executables_exist(monkeypatch, r"C:\Games\Test\test.exe")
-    entry = _entry(last_result="PASS",
-                   online_launch_at=datetime.now(timezone.utc).isoformat(),
-                   launch_method="uri",
-                   launch_target="steam://rungameid/1030840")
-    report = prep.assess(_identity(entry), env=offline_environment())
-    assert report.check("settings").outcome != prep.FAIL
-    assert report.readiness != prep.ACTION_REQUIRED
-
-
 def test_every_bad_check_offers_a_fix():
     entry = _entry(launcher="ea", expected_process="", exe_path="", install_dir="",
                    launch_method="uri", launch_target="link2ea://launch/1")
@@ -441,3 +412,11 @@ def test_battlenet_adapter_detect_installed(monkeypatch):
     from travelready import environment
     monkeypatch.setattr(environment, "current", lambda **kw: type("Env", (), {"windows": True})())
     assert adapter.launcher_installed() is True
+
+
+def test_a_report_saved_by_an_older_version_still_loads():
+    """0.6.0 saved settings fields and checks that no longer exist."""
+    old = {"game": "Old", "settings_state": "UNKNOWN", "config_state": "", "profile_label": "",
+           "checks": [{"id": "settings", "outcome": "UNKNOWN", "reason": "not consulted"}]}
+    report = prep.PreparationReport.from_dict(old)
+    assert report.game == "Old" and report.check("settings") is not None

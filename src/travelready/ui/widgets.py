@@ -171,7 +171,7 @@ class RowList(tk.Canvas):
         if self._press is None or self._dragged:
             return
         row = (event.y - RING + self.offset) // self.row_h
-        if 0 <= row < len(self.rows):
+        if event.y - RING < self._view()[1] and 0 <= row < len(self.rows):
             self.index = row
             self.redraw()
             if self.on_select:
@@ -180,7 +180,9 @@ class RowList(tk.Canvas):
 
     # -- drawing -------------------------------------------------------------
     def _view(self) -> Tuple[int, int]:
-        return self.winfo_width() - 2 * RING, self.winfo_height() - 2 * RING
+        """Width, and the height of the whole rows that fit: never part of a row."""
+        height = self.winfo_height() - 2 * RING
+        return self.winfo_width() - 2 * RING, max(1, height // self.row_h) * self.row_h
 
     @property
     def overflows(self) -> bool:
@@ -188,7 +190,8 @@ class RowList(tk.Canvas):
 
     def scroll(self, delta: int) -> None:
         limit = max(0, len(self.rows) * self.row_h - self._view()[1])
-        self.offset = max(0, min(self.offset + delta, limit))
+        whole = round((self.offset + delta) / self.row_h) * self.row_h
+        self.offset = max(0, min(whole, limit))
         self.redraw()
 
     def _reveal(self) -> None:
@@ -216,7 +219,7 @@ class RowList(tk.Canvas):
                              fill=THEME.text_secondary, font=BODY)
             return
         first = self.offset // self.row_h
-        for i in range(first, min(len(self.rows), first + view // self.row_h + 2)):
+        for i in range(first, min(len(self.rows), first + view // self.row_h)):
             top = o + i * self.row_h - self.offset
             mid = top + self.row_h // 2
             current = i == self.index and self.focused

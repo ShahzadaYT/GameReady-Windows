@@ -112,7 +112,7 @@ def device_name(device: str) -> str:
 
 
 #: The device this project was first built around. It is **not** the device
-#: GameReady runs on: that is detected (see :mod:`travelready.device`) and
+#: TravelReady runs on: that is detected (see :mod:`travelready.device`) and
 #: decisions use the detected or user-confirmed class. This constant survives
 #: only as the default for a blank profile template.
 TARGET_DEVICE = DEVICE_ROG_ALLY_X
@@ -298,12 +298,6 @@ class ChangePlan:
     device_match: object = None
     generated_at: str = field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds"))
-    #: G4 three-mode RecommendationSet, kept separate from ROG Ally Life ``resolution``.
-    recommendation_set: Optional[object] = None
-    #: ``recommended`` values are already spelled as the file spells them, so no
-    #: schema may translate them again.
-    file_values: bool = False
-
     def by_safety(self, safety: str) -> List[ProposedChange]:
         return [c for c in self.changes if c.safety == safety]
 
