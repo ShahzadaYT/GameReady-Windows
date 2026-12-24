@@ -11,7 +11,7 @@ from enum import IntEnum
 from typing import Callable, List, Optional, Protocol, Sequence, Tuple
 
 from ..checks import CHECK, MISSING, NO_SIGN_IN, SIGNED_IN, Checks
-from ..textnorm import strip_noise
+from ..textnorm import name_key, strip_noise
 
 PRESETS: Tuple[Tuple[str, str], ...] = (
     ("battery", "Battery"), ("balanced", "Balanced"), ("performance", "Performance"),
@@ -196,6 +196,11 @@ class StepDetail:
     action: str = ""                        # "prepare" | "rehearse" | "check"
 
 
+def _rows(games: Sequence[Game]) -> Tuple[Tuple[str, str], ...]:
+    return tuple((g.name, "To prepare" if g.auto else g.badge)
+                 for g in sorted(games, key=lambda g: name_key(g.name)))
+
+
 def step_detail(index: int, trip: Trip) -> StepDetail:
     """What a step card opens."""
     step = steps(trip)[index]
@@ -224,7 +229,7 @@ def step_detail(index: int, trip: Trip) -> StepDetail:
         return StepDetail(step.title, message, rows, "check")
     if index == 2:
         left = [g for g in trip.games if g.status < Status.LAUNCHED]
-        rows = tuple((g.name, "To prepare" if g.auto else g.badge) for g in left)
+        rows = _rows(left)
         if not trip.games:
             return StepDetail(step.title, "Scan for games first.")
         if not left:
@@ -234,7 +239,7 @@ def step_detail(index: int, trip: Trip) -> StepDetail:
                           "prepare. Open a game marked Needs you to see what to do.",
                           rows, "prepare" if ready else "")
     left = [g for g in trip.games if g.status is not Status.PROVEN]
-    rows = tuple((g.name, "To prepare" if g.auto else g.badge) for g in left)
+    rows = _rows(left)
     if not trip.games:
         return StepDetail(step.title, "Scan for games first.")
     if not left:
@@ -270,9 +275,9 @@ def find_games(games: Sequence[Game], text: str = "", sort: str = "name", store:
     found = [g for g in games if (not needle or needle in _folded(g.name))
              and (not store or g.store == store)
              and (not status or status_group(g) == status)]
-    order = {"status": lambda g: (STATUS_GROUPS.index(status_group(g)), _folded(g.name)),
-             "store": lambda g: (g.store.casefold(), _folded(g.name))}
-    return sorted(found, key=order.get(sort, lambda g: _folded(g.name)))
+    order = {"status": lambda g: (STATUS_GROUPS.index(status_group(g)), name_key(g.name)),
+             "store": lambda g: (g.store.casefold(), name_key(g.name))}
+    return sorted(found, key=order.get(sort, lambda g: name_key(g.name)))
 
 
 def _group(game: Game, sort: str) -> str:

@@ -18,7 +18,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..apppaths import data_file
 from ..launch_tester import redact
-from ..textnorm import plain_error
+from ..textnorm import name_key, plain_error
 from .art import ArtCache
 from .gamepad import GamepadPoller
 from .model import (PRESETS, SORTS, STATUS_GROUPS, Backend, Game, Status, find_games, jump,
@@ -66,7 +66,7 @@ def _listing(folder: str, seconds: float = 0.4) -> Optional[list]:
         try:
             with os.scandir(folder) as entries:
                 found.append(sorted(((e.name, e.path, e.is_dir()) for e in entries),
-                                    key=lambda e: e[0].lower()))
+                                    key=lambda e: name_key(e[0])))
         except OSError:
             found.append([])
 
@@ -376,7 +376,7 @@ class HandheldApp(tk.Frame):
 
     def _build_trip(self):
         trip = self.backend.trip()
-        games = sorted(trip.games, key=lambda g: (g.status, g.name.casefold()))
+        games = sorted(trip.games, key=lambda g: (g.status, name_key(g.name)))
         compact = self._compact
         many = "" if trip.count == 1 else "s"
         hint = ""
@@ -507,7 +507,7 @@ class HandheldApp(tk.Frame):
             count = f"{len(games)} of {total}"
         shown = wrapped(head, count, fg=THEME.text_secondary)
         shown.pack(side="left", fill="x", expand=True)
-        grid = self._game_grid(games, "games",
+        grid = self._game_grid(games, "games", dense=True,
                                empty="No games match. Change Search or Show." if total
                                else "No games yet. Press Scan.")
 

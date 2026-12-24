@@ -361,6 +361,7 @@ def planted(monkeypatch, tmp_path):
     monkeypatch.setenv("USERPROFILE", r"C:\Users\zelda.fanatic")
     monkeypatch.setenv("OneDrive", rf"C:\Users\zelda.fanatic\OneDrive - {PLANTED['company']}")
     monkeypatch.setattr(report, "_display_name", lambda: "")
+    monkeypatch.setattr(report, "_steam_login", lambda: "")
     p = PLANTED
     return "\n".join((
         rf"Data folder: C:\Users\{p['Windows user name']}\AppData\Local\TravelReady",
@@ -462,3 +463,92 @@ def test_every_settings_button_is_in_view_on_a_low_screen():
             assert item.winfo_rooty() + item.winfo_height() <= body, key
     finally:
         root.destroy()
+
+
+@pytest.mark.parametrize("games, rows", [(150, 2), (4, 1)])
+def test_a_long_list_shows_two_rows_on_the_handheld(games, rows):
+    from test_handheld_screens import _open
+
+    root, app, _ = _open(scaling=2.0, games=games)
+    try:
+        root.geometry("1920x1009+0+0")          # 1080p at 150%
+        app.show("games")
+        root.update()
+        if root.winfo_height() < 1000:
+            pytest.skip("this display is too small for the window")
+        shape = app.item("games").layout()
+        assert shape["rows"] == rows, shape
+        assert shape["cover"] >= 225, shape     # 150 at 100%: still a picture
+        app.show("trip")
+        root.update()
+        assert app.item("trip").layout()["rows"] == 1
+    finally:
+        root.destroy()
+
+
+def test_names_sort_numbers_as_numbers():
+    names = ["Dune Courier 10", "dune courier 2", "Dune Courier", "DUNE COURIER 1", "7 Days",
+             "12 Minutes", "Élan 3", "elan 20", "Part 007", "Part 8"]
+    games = [game(n) for n in names]
+    assert [g.name for g in find_games(games)] == [
+        "7 Days", "12 Minutes", "Dune Courier", "DUNE COURIER 1", "dune courier 2",
+        "Dune Courier 10", "Élan 3", "elan 20", "Part 007", "Part 8"]
+    detail = step_detail(2, trip(*[game(n, status=Status.NEEDS_YOU) for n in names]))
+    assert [r[0] for r in detail.rows][:3] == ["7 Days", "12 Minutes", "Dune Courier"]
+    shown, index, letters = find_games(games), 0, []
+    for _ in range(4):
+        index = jump(shown, index, "name")
+        letters.append(shown[index].name)
+    assert letters == ["Dune Courier", "Élan 3", "Part 007", "7 Days"]
+
+
+def test_gog_without_its_app_is_said_and_holds_nothing_back(monkeypatch):
+    monkeypatch.setattr(checks, "_installed", lambda key: False)
+    found = checks.check([GameEntry(name="Old Game", launcher="gog")])
+    assert [(s.state, s.words) for s in found.stores] == [
+        (checks.NO_SIGN_IN, "Its games play without the GOG app")]
+    assert steps(trip(game(), found=found))[0].state == "done"
+
+
+@pytest.mark.parametrize("line", [
+    'AccountName\t"mossy_badger"',
+    '\t\t"AccountName"\t\t"mossy_badger"',
+    '"PersonaName"\t\t"Quill Nettlewood"',
+    "PersonaName 'Quill Nettlewood'",
+    '{"user": "mossy_badger", "ok": true}',
+    '{"personaName":"Quill Nettlewood"}',
+    'user="Quill Nettlewood"',
+    "Serial Number: ABC-123 456",
+    "serial=ABC 123 456",
+    "Account: Quill Nettlewood",
+    "gamertag = Quill Nettlewood",
+    "Computer name: Nettlewood Handheld",
+    '"AutoLoginUser"\t\t"mossy_badger"',
+    "AutoLoginUser=mossy_badger",
+    'account name: "Quill Nettlewood',
+])
+def test_the_report_removes_names_as_steam_and_json_write_them(monkeypatch, line):
+    monkeypatch.setattr(report, "_steam_login", lambda: "")
+    clean = report.redact(line, ["nobody-here"])
+    for piece in ("mossy", "badger", "Quill", "Nettlewood", "ABC", "123", "456", "Handheld"):
+        assert piece not in clean, clean
+    assert "<removed>" in clean
+
+
+def test_the_account_steam_signs_in_is_removed_wherever_it_is_written(monkeypatch):
+    monkeypatch.setattr(report, "_steam_login", lambda: "mossy_badger")
+    assert "mossy_badger" not in report.redact("Cloud sync for mossy_badger failed")
+
+
+def test_ordinary_log_lines_stay_readable(monkeypatch):
+    monkeypatch.setattr(report, "_steam_login", lambda: "")
+    lines = "\n".join((
+        "Testing 'Elden Ring' [steam] session=ab12 mode=smoke validate=20s",
+        "Ignoring 2 pre-existing process(es) so an already-running copy is never mistaken.",
+        "The Steam window is open and no game appeared: it may want a sign-in.",
+        "Waiting for the user to close it; 'Elden Ring' is still open.",
+        "Sign in to your account, then press Get ready.",
+        "GAME_PROCESS_STARTED — 'eldenring.exe' pid 4120 (after 12.0s).",
+        "Computer says no: the owner of the window changed.",
+    ))
+    assert report.redact(lines, ["nobody-here"]) == lines

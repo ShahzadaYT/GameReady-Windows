@@ -175,6 +175,9 @@ EXIT_CONFIRM_TIMEOUT = 15.0
 
 #: A check reads the clock every second or so. A longer gap means the PC slept.
 SLEPT_AFTER = 60.0
+#: How long a launch or a progress line may block and still not count as sleep: a
+#: Windows prompt waiting for an answer, or a console the user is selecting in.
+BLOCKED_AT_MOST = 600.0
 
 _ACTIVE_SESSION_LOCK = threading.Lock()
 _ACTIVE_SESSION_ID: Optional[str] = None
@@ -708,22 +711,37 @@ def run_test(
 
     session_id = uuid.uuid4().hex[:12]
     _ACTIVE_SESSION_ID = session_id
-    ticks = [clock(), False]            # the last time read, and whether time jumped
+    table = table or default_table()
+    # The last time read, whether time jumped, and the process queries' total so far.
+    ticks = [clock(), False, table.query_seconds]
 
     def watched() -> float:
-        now = clock()
-        ticks[1] = ticks[1] or now - ticks[0] > SLEPT_AFTER
-        ticks[0] = now
+        now, queries = clock(), table.query_seconds
+        # A slow process query is the PC working, not sleeping.
+        ticks[1] = ticks[1] or now - ticks[0] - (queries - ticks[2]) > SLEPT_AFTER
+        ticks[0], ticks[2] = now, queries
         return now
+
+    def blocking(call):
+        """``call``, with the time it took left out of the next gap."""
+        def run(*args):
+            before = clock()
+            try:
+                return call(*args)
+            finally:
+                ticks[0] += min(clock() - before, BLOCKED_AT_MOST)
+        return run
 
     try:
         result = _run_test_locked(
             entry=entry, session_id=session_id, mode=mode, stop_event=stop_event,
-            on_progress=on_progress, on_pid=on_pid, on_phase=on_phase,
+            on_progress=blocking(on_progress) if on_progress else None,
+            on_pid=on_pid, on_phase=on_phase,
             manual_confirm=manual_confirm, cleanup=cleanup,
             smoke_duration=smoke_duration, launch_timeout=launch_timeout,
             validation_time=validation_time, exit_timeout=exit_timeout,
-            table=table, clock=watched, sleep=sleep, starter=starter,
+            table=table, clock=watched, sleep=sleep,
+            starter=blocking(starter or _start_process),
         )
         result.slept = ticks[1]
         return result

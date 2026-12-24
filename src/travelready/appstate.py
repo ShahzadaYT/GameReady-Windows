@@ -35,6 +35,7 @@ from . import classification, identity as identity_mod, launchers, preparation, 
 from .environment import Environment
 from .identity import GameIdentity
 from .library import GameEntry
+from .textnorm import name_key
 
 # --------------------------------------------------------------------------
 # events
@@ -285,19 +286,19 @@ class AppState:
     def _sorted(self, rows: Sequence[GameIdentity]) -> List[GameIdentity]:
         if self.sort == SORT_LAUNCHER:
             return sorted(rows, key=lambda i: (i.launchers[0] if i.launchers else "",
-                                               i.canonical_title.lower()))
+                                               name_key(i.canonical_title)))
         if self.sort == SORT_READINESS:
             order = {v: n for n, v in enumerate(preparation.READINESS_ORDER)}
             return sorted(rows, key=lambda i: (order.get(self.report_for(i).readiness, 9),
-                                               i.canonical_title.lower()))
+                                               name_key(i.canonical_title)))
         if self.sort == SORT_LAST_TESTED:
             def age(i: GameIdentity):
                 installation = i.best_installation()
                 days = (readiness.readiness_age_days(installation.entry)
                         if installation else None)
-                return (days is None, days or 0.0, i.canonical_title.lower())
+                return (days is None, days or 0.0, name_key(i.canonical_title))
             return sorted(rows, key=age)
-        return sorted(rows, key=lambda i: i.canonical_title.lower())
+        return sorted(rows, key=lambda i: name_key(i.canonical_title))
 
     # -- selection ---------------------------------------------------------
 

@@ -9,7 +9,7 @@ import tkinter as tk
 from dataclasses import replace
 from datetime import date
 
-from ..checks import CHECK, MISSING, SIGNED_IN, Checks, StoreCheck
+from ..checks import CHECK, NO_SIGN_IN, SIGNED_IN, Checks, StoreCheck
 from .gamepad import GamepadPoller
 from .handheld import HandheldApp
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
@@ -60,7 +60,7 @@ class DemoBackend:
             (StoreCheck("Steam", 3, SIGNED_IN, "Installed, signed in"),
              StoreCheck("Epic", 1, CHECK, "Installed. Open Epic and check"),
              StoreCheck("Xbox", 1, CHECK, "Installed. Open Xbox and check"),
-             StoreCheck("GOG", 1, MISSING, "Not installed")),
+             StoreCheck("GOG", 1, NO_SIGN_IN, "Its games play without the GOG app")),
             ("Signal Fox",), (), 3, 5)
 
     def trip(self) -> Trip:
@@ -127,7 +127,7 @@ class DemoBackend:
         return AppSettings(
             "ROG Xbox Ally X",
             (("Steam", "Found"), ("Epic", "Found"), ("Xbox", "Found"), ("EA", "Sign-in needed"),
-             ("Ubisoft", "Found"), ("Battle.net", "Found"), ("GOG", "Not installed")),
+             ("Ubisoft", "Found"), ("Battle.net", "Found"), ("GOG", "Not needed to play")),
             tuple(Source(k, "Deck Verified", v) for k, v in self.sources.items()),
             tuple(Backup(f"b{i}", g.name, f"{22 - i} Dec, 21:0{i}")
                   for i, g in enumerate(self.games[:6])),

@@ -544,3 +544,67 @@ def test_a_folder_on_a_drive_that_does_not_answer_is_given_up(monkeypatch):
         assert handheld._listing("Q:\\", seconds=0.1) is None
     finally:
         release.set()
+
+
+# -- waiting that is not sleep ------------------------------------------------
+
+def test_a_person_who_answers_slowly_is_not_sleep():
+    world = World()
+
+    def confirm(_game):
+        world.clock.sleep(1800)         # half an hour before "yes"
+        return True
+
+    done = {}
+    lt.run_sequential_queue(
+        [entry("A"), entry("B")], mode=lt.MODE_MANUAL, table=world.table,
+        clock=world.clock.time, sleep=world.clock.sleep, starter=world.starter,
+        manual_confirm=confirm, on_result=lambda e, r: done.__setitem__(e.name, r))
+    assert world.started.count("A") == 1 and not done["A"].slept
+    assert statuses(done) == {"A": "PASS", "B": "PASS"}
+
+
+@pytest.mark.parametrize("slow", ["launch", "progress line", "process query"])
+def test_something_slow_is_not_sleep(slow):
+    world = World()
+    real_start, real_snapshot, once = world.starter, world.table.snapshot, []
+
+    def wait():
+        if not once:
+            once.append(True)
+            world.clock.sleep(75)
+
+    def starter(game, command):
+        if slow == "launch":
+            wait()
+        return real_start(game, command)
+
+    def say(message):
+        if slow == "progress line" and "LAUNCHER_STARTED" in message:
+            wait()
+
+    def snapshot():
+        if slow == "process query" and world.started and not once:
+            wait()
+            world.table.query_seconds += 75
+        return real_snapshot()
+
+    world.starter, world.table.snapshot = starter, snapshot
+    state, done = world.queue([entry("A")], on_progress=say)
+    assert once and world.started == ["A"] and not done["A"].slept
+
+
+def test_a_slow_query_is_counted_and_a_very_long_one_only_in_part(monkeypatch):
+    from travelready import processes
+
+    now = [0.0]
+    monkeypatch.setattr(processes.time, "monotonic", lambda: now[0])
+    table = processes.WindowsProcessTable(cache_ttl=0)
+    for took, total in ((75.0, 75.0), (3600.0, 165.0)):
+        def answer(took=took):
+            now[0] += took
+            return [ProcInfo(pid=1, name="a.exe")], True
+
+        monkeypatch.setattr(table, "_snapshot_win32", answer)
+        table.snapshot()
+        assert table.query_seconds == total

@@ -66,7 +66,8 @@ class TileGrid(tk.Canvas):
 
     def __init__(self, parent: tk.Misc, tiles: Sequence[Tile], *, key: str, art: ArtCache,
                  on_open: Callable[[int], None], index: int = 0,
-                 empty: str = "No games yet. Press Scan for games.") -> None:
+                 empty: str = "No games yet. Press Scan for games.",
+                 dense: bool = False) -> None:
         # No border: the tiles' left edge lines up with the cards above.
         super().__init__(parent, bg=parent.cget("bg"), highlightthickness=0, takefocus=1,
                          width=1, height=1)
@@ -78,6 +79,7 @@ class TileGrid(tk.Canvas):
         self.index = max(0, min(index, len(self.tiles) - 1))
         self.first = 0                  # the row at the top
         self.empty = empty
+        self.dense = dense              # many games: two rows before large covers
         self.focused = False
         self._font, self._bold, _title = measuring_fonts(self)
         self._shown: list = []          # keeps the drawn pictures alive
@@ -104,8 +106,16 @@ class TileGrid(tk.Canvas):
         # A large window (more than a handheld has at any scaling) keeps a poster's
         # shape: a wider cover cuts off the titles at the top and bottom of the art.
         large = self.winfo_toplevel().winfo_height() > px(self, LARGE)
+        # A long list on a handheld: two rows with one-line names, where they fit.
+        short = 2 * line + line + px(self, 10)
+        crowded = (self.dense and not large
+                   and len(self.tiles) * (px(self, 150) + gap) > width - bar + gap
+                   and height >= 2 * (px(self, 150) + short) + gap)
+        if crowded:
+            names, text_h, natural = 1, short, px(self, 215) + short
         # Another row only while each cover stays tall enough for a poster's shape.
-        rows = max(1, (height + gap) // (px(self, 225 if large else 170) + text_h + gap))
+        smallest_cover = 150 if crowded else 225 if large else 170
+        rows = max(1, (height + gap) // (px(self, smallest_cover) + text_h + gap))
         tile_h = max(text_h, min((height - gap * (rows - 1)) // rows, natural * 5 // 4))
         cover = tile_h - text_h
         if cover < px(self, 48):        # too little room for a picture worth seeing
@@ -116,7 +126,8 @@ class TileGrid(tk.Canvas):
         cols = max(1, (room + gap) // (wanted + gap))
         tile_w = min(wanted, room)
         if len(self.tiles) >= cols:     # spread the spare width over full rows
-            tile_w = min((room - gap * (cols - 1)) // cols, max(wanted, cover * 22 // 25))
+            spread = (room - gap * (cols - 1)) // cols
+            tile_w = spread if crowded else min(spread, max(wanted, cover * 22 // 25))
         # Few enough to show them all with larger covers? Then choose the rows from that.
         best, smallest, count = tile_w * cover, cover, len(self.tiles)
         for r in range(1, count + 1):

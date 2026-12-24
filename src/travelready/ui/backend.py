@@ -26,7 +26,7 @@ from ..library import (LIBRARY_FILE, SCAN_FOLDERS_FILE, VERIFY_AUTO, GameEntry, 
                        save_library)
 from ..optimiser import catalog, transaction as tx
 from ..preferences import Preferences, set_device_override
-from ..textnorm import atomic_write, plain_error
+from ..textnorm import atomic_write, name_key, plain_error
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
                     Trip)
 
@@ -305,8 +305,9 @@ class EngineBackend:
         states = {True: "Found", False: "Not installed", None: "Could not check"}
         return AppSettings(
             self._device,
-            tuple((name, states[self._launchers[key]] if key in self._launchers else "Looking…")
-                  for key, name in STORES.items()),
+            tuple((name, "Looking…" if key not in self._launchers else
+                   "Not needed to play" if key == "gog" and self._launchers[key] is False else
+                   states[self._launchers[key]]) for key, name in STORES.items()),
             (Source("deckverified", "Deck Verified", prefs.deck_verified),),
             tuple(Backup(b.backup_path, b.game_name or Path(b.original_path).name,
                          _when(b.created_at)) for b in tx.list_backups()),
@@ -773,7 +774,7 @@ class EngineBackend:
         self._changed(self.state.entries)
 
     def _hidden_games(self) -> None:
-        hidden = sorted(self.state.non_games, key=lambda e: e.name.lower())
+        hidden = sorted(self.state.non_games, key=lambda e: name_key(e.name))
 
         def pick(index: int) -> str:
             self._mark([hidden[index]], classification.OVERRIDE_GAME)
@@ -811,7 +812,7 @@ class EngineBackend:
     def _trip_report(self) -> None:
         trip, causes = offline.Trip.load(), self._causes()
         games = sorted((self._game(i, trip, causes) for i in self.state.identities),
-                       key=lambda g: (g.status, g.name.lower()))
+                       key=lambda g: (g.status, name_key(g.name)))
         lines = [f"TravelReady {__version__} trip report, {date.today():%d %b %Y}",
                  f"Return date: {trip.return_date:%d %b %Y}" if trip.return_date
                  else "Return date: not set", ""]

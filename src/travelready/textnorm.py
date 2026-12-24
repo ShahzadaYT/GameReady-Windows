@@ -49,6 +49,13 @@ def strip_noise(text: str) -> str:
     return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
+def name_key(name: str) -> tuple:
+    """Sorts names ignoring case and accents, with numbers as numbers: 2 before 10."""
+    parts = re.split(r"(\d+)", strip_noise(name).casefold())
+    return tuple((len(p.lstrip("0")), p.lstrip("0")) if i % 2 else p
+                 for i, p in enumerate(parts))
+
+
 def fold(text: str, *, separators: bool = True, letter_runs: bool = True) -> str:
     """Lower-case alphanumerics and single spaces. Digits are always kept."""
     working = strip_noise(text)

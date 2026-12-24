@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .apppaths import data_file
-from .textnorm import as_path, fold, leaf, path_components
+from .textnorm import as_path, fold, leaf, name_key, path_components
 
 GAME = "GAME"
 APPLICATION = "APPLICATION"
@@ -664,7 +664,7 @@ def classification_report(entries: Sequence) -> str:
         if counts.get(category):
             lines.append(f"  {category:<20}{counts[category]:>4}")
     lines += ["", "Excluded from the game count:", "-" * 58]
-    for entry, result in sorted(rows, key=lambda r: (r[1].category, r[0].name.lower())):
+    for entry, result in sorted(rows, key=lambda r: (r[1].category, name_key(r[0].name))):
         if result.is_game:
             continue
         lines.append(f"  {entry.name[:40]:<42}{result.category}")
@@ -676,7 +676,7 @@ def classification_report(entries: Sequence) -> str:
     flagged = [(e, r) for e, r in rows if r.is_game and r.warning]
     if flagged:
         lines += ["", "Games with a problem recorded:", "-" * 58]
-        for entry, result in sorted(flagged, key=lambda r: r[0].name.lower()):
+        for entry, result in sorted(flagged, key=lambda r: name_key(r[0].name)):
             lines.append(f"  {entry.name[:40]:<42}")
             lines.append(f"      {result.warning}")
     return "\n".join(lines)

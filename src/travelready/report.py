@@ -29,10 +29,16 @@ _IDS = (
     (re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"), "<hardware address>"),
     (re.compile(r"\d{12,}"), "<number>"),                    # SteamID64 and the like
 )
-_LABELLED = re.compile(
-    r"(?i)\b(serial(?:[ _-]?(?:number|no))?|account(?:[ _-]?(?:name|id))?|user(?:[ _-]?(?:name|id))"
-    r"|user|owner|persona(?:name)?|gamertag|login|computer(?:[ _-]?name)?)"
-    r"(\s*[:=]\s*)(?!<)('[^']*'|\"[^\"]*\"|[^\s,;]+)")
+# "label: value", "label=value", Steam's own '"label"<tab>"value"' and JSON.
+# Names and serial numbers can hold spaces: the whole value goes, to a comma or line end.
+_WHOLE = (r"serial(?:[ _-]?(?:number|no))?|account(?:[ _-]?(?:name|id))?|persona(?:[ _-]?name)?"
+          r"|gamertag|computer(?:[ _-]?name)?|user[ _-]?name|auto[ _-]?login[ _-]?user")
+_WORD = r"user(?:[ _-]?id)?|owner|login"
+_QUOTED = r"\"[^\"\r\n]*\"|'[^'\r\n]*'"
+_LABELLED = tuple(re.compile(
+    rf"(?i)\b((?:{labels})(?:[\"']?[ \t]*[:=][ \t]*|[\"']?[ \t]+(?=[\"'])))"
+    rf"(?![\"']?<)(?:{_QUOTED}|{rest})") for labels, rest in
+    ((_WHOLE, r"[^\r\n,;]+"), (_WORD, r"[^\s,;]+")))
 # A drive or network path. It runs to the end of the line or a quote: names have spaces.
 _PATH = re.compile(r"(?:(?<![A-Za-z])[A-Za-z]:[\\/]+|\\\\(?=[\w?.]))[^'\"<>|*?:\r\n]*")
 _FILE = re.compile(r"(?i)^(.*?\.(?:exe|dll|ini|json|log|txt|xml|cfg|lnk|py|pyc|acf|vdf))\b(.*)$")
@@ -51,6 +57,17 @@ def _display_name() -> str:
     return ""
 
 
+def _steam_login() -> str:
+    """The account Steam signs in by itself. Read only to remove it from a report."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+            return str(winreg.QueryValueEx(key, "AutoLoginUser")[0])
+    except (ImportError, OSError):
+        return ""
+
+
 def identifiers() -> List[str]:
     """This PC's names for itself and its user, longest first."""
     found = [os.environ.get(key, "") for key in
@@ -62,7 +79,7 @@ def identifiers() -> List[str]:
         elif " - " in leaf:                 # "OneDrive - Company"
             found.append(leaf.split(" - ", 1)[1])
     full = _display_name()
-    found += [platform.node(), full, *full.split()]
+    found += [platform.node(), _steam_login(), full, *full.split()]
     return sorted({n.strip() for n in found
                    if len(n.strip()) >= 2 and n.strip().lower() not in _NOT_NAMES},
                   key=len, reverse=True)
@@ -84,7 +101,8 @@ def redact(text: str, names: Sequence[str] = ()) -> str:
     text = _EMAIL.sub("<e-mail>", text)
     for pattern, with_ in _IDS:
         text = pattern.sub(with_, text)
-    text = _LABELLED.sub(r"\1\2<removed>", text)
+    for pattern in _LABELLED:
+        text = pattern.sub(r"\1<removed>", text)
     text = _PATH.sub(_short_path, text)
     for name in sorted(set(names), key=len, reverse=True):
         pattern = re.escape(name)

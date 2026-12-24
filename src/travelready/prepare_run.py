@@ -41,7 +41,7 @@ from .preparation import (
 from .launch_tester import (
     STATUS_STOPPED, SequentialQueueState, TestResult, record, run_sequential_queue,
 )
-from .textnorm import atomic_write
+from .textnorm import atomic_write, name_key
 
 RUN_FILE = "prepare_run.json"
 RUN_VERSION = 1
@@ -533,7 +533,7 @@ def render_run_report(run: PrepareRun, identities: Sequence[GameIdentity]) -> st
         lines += ["", "Needs you:"]
         for cause, games in sorted(groups.items()):
             lines.append(f"  {cause}: {len(games)} game{'s' if len(games) != 1 else ''}")
-            lines += [f"    {name}" for name in sorted(games, key=str.lower)]
+            lines += [f"    {name}" for name in sorted(games, key=name_key)]
 
     trip = offline.Trip.load()
     statuses = [trip_status(i, trip, run.causes.get(i.key, "")) for i in identities]

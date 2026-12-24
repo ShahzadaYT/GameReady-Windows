@@ -15,6 +15,7 @@ from . import discovery, launchers
 from .library import GameEntry
 from .optimiser import catalog
 from .processes import default_table
+from .textnorm import name_key
 
 STORES = {"steam": "Steam", "epic": "Epic", "xbox": "Xbox", "ea": "EA", "ubisoft": "Ubisoft",
           "battlenet": "Battle.net", "gog": "GOG"}
@@ -121,12 +122,13 @@ def _store(key: str, games: int) -> StoreCheck:
         signed_in = key == "steam" and installed and _steam_signed_in()
     except Exception:                   # one store must not hide the others
         installed, signed_in = None, False
-    if installed is False:
+    if key == "gog":                    # its games start by themselves
+        state, words = NO_SIGN_IN, ("No sign-in needed to play" if installed else
+                                    "Its games play without the GOG app")
+    elif installed is False:
         state, words = MISSING, "Not installed"
     elif signed_in:
         state, words = SIGNED_IN, "Installed, signed in"
-    elif key == "gog":
-        state, words = NO_SIGN_IN, "No sign-in needed to play"
     elif installed:
         state, words = CHECK, f"Installed. Open {name} and check"
     else:
@@ -151,8 +153,8 @@ def check(entries: Sequence[GameEntry]) -> Checks:
         elif state == "incomplete":
             incomplete.append(entry.name)
     return Checks(tuple(_store(key, counts[key]) for key in STORES if key in counts),
-                  tuple(sorted(updates, key=str.casefold)),
-                  tuple(sorted(incomplete, key=str.casefold)), read, unread)
+                  tuple(sorted(updates, key=name_key)),
+                  tuple(sorted(incomplete, key=name_key)), read, unread)
 
 
 def update_warning(entries: Sequence[GameEntry]) -> str:
