@@ -251,9 +251,9 @@ class TestResult:
     #: "asked", "forced", "still open" or "" when there was nothing to close.
     close_method: str = ""
     #: "online" or "offline" once the run loop saw that hold throughout, else "".
+    network: str = ""
     #: The PC slept during the check, so nothing it saw counts.
     slept: bool = False
-    network: str = ""
     started_at: str = field(default_factory=_now_iso)
     finished_at: str = ""
 
