@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import date
 
@@ -345,3 +346,15 @@ def test_starting_a_game_for_sign_in_asks_first(world, open_app):
     assert app.focused.key == "dialog:Cancel"
     app.press("B")
     assert app._overlay is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows drive letters")
+def test_choosing_a_drive_never_waits_for_one_that_is_offline(world, open_app, monkeypatch):
+    """Windows can take a minute to answer for a network drive that is not there."""
+    app, _ = open_app()
+    asked, real = [], os.path.exists
+    monkeypatch.setattr("os.path.exists", lambda p: (
+        asked.append(p) if str(p).endswith(":\\") else real(p)))
+    app.browse("Choose", lambda path: None)
+    assert not asked
+    assert [os.environ["SystemDrive"] + "\\"] in rows(app)

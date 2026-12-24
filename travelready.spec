@@ -7,7 +7,34 @@
 # runtime dependencies beyond what Windows already provides. It is deliberately
 # not a single self-extracting file, which antivirus tools flag more often.
 
+import tomllib
+
+from PyInstaller.utils.win32.versioninfo import (
+    FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct,
+    VSVersionInfo)
+
 block_cipher = None
+
+# Says what the program is, in Properties > Details and to antivirus tools.
+with open("pyproject.toml", "rb") as f:
+    version = tomllib.load(f)["project"]["version"]
+numbers = tuple(int(n) for n in version.split(".")) + (0,)
+version_info = VSVersionInfo(
+    ffi=FixedFileInfo(filevers=numbers, prodvers=numbers),
+    kids=[
+        StringFileInfo([StringTable("040904B0", [
+            StringStruct("CompanyName", "ShahzadaYT"),
+            StringStruct("FileDescription", "TravelReady"),
+            StringStruct("FileVersion", version),
+            StringStruct("InternalName", "TravelReady"),
+            StringStruct("LegalCopyright", "MIT licence"),
+            StringStruct("OriginalFilename", "TravelReady.exe"),
+            StringStruct("ProductName", "TravelReady"),
+            StringStruct("ProductVersion", version),
+        ])]),
+        VarFileInfo([VarStruct("Translation", [0x0409, 1200])]),
+    ],
+)
 
 a = Analysis(
     ["run.py"],
@@ -43,6 +70,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    version=version_info,
 )
 coll = COLLECT(
     exe,

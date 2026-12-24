@@ -1,7 +1,8 @@
 name: build
 
 # Builds the Windows download on a clean GitHub machine and scans it with
-# Defender. A version tag also publishes it as a pre-release.
+# Defender. A version tag also publishes it, as the latest release, with the
+# notes in docs/releases/<tag>.md.
 on:
   push:
     tags: ["v*"]
@@ -68,25 +69,17 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           name: TravelReady-windows-x64
-      - name: Publish pre-release
+          path: build-output
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          printf '%s\n' \
-            'Beta: not yet tested on a handheld or with real games.' '' \
-            'Download the zip, choose Extract All, then open TravelReady.exe.' \
-            'It is not code-signed, so Windows may ask: More info, then Run anyway.' '' \
-            "SHA-256: $(cut -d' ' -f1 SHA256.txt)" > notes.md
-          # The release may already exist if the tag was made on the website.
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" TravelReady-windows-x64.zip SHA256.txt --clobber
-            gh release edit "$TAG" --prerelease --notes-file notes.md
-          else
-            gh release create "$TAG" TravelReady-windows-x64.zip SHA256.txt \
-              --prerelease --verify-tag --title "TravelReady ${TAG#v}" --notes-file notes.md
-          fi
+          { cat "docs/releases/$TAG.md"; printf '\n## Checksum\n\nSHA-256 of the zip: `%s`\n' \
+            "$(cut -d' ' -f1 build-output/SHA256.txt)"; } > notes.md
+          gh release create "$TAG" build-output/TravelReady-windows-x64.zip build-output/SHA256.txt \
+            --verify-tag --latest --title "TravelReady ${TAG#v}" --notes-file notes.md

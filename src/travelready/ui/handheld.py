@@ -6,6 +6,7 @@ actions come from a :class:`~travelready.ui.model.Backend`.
 """
 from __future__ import annotations
 
+import ctypes
 import tkinter as tk
 import os
 import re
@@ -45,6 +46,12 @@ _KEYS = {
     "Return": "A", "KP_Enter": "A", "Escape": "B", "x": "X", "X": "X",
     "Prior": "LB", "Next": "RB",
 }
+
+
+def _drives() -> List[str]:
+    """Every drive Windows lists. Asking a drive itself hangs when it is an offline share."""
+    mask = ctypes.windll.kernel32.GetLogicalDrives()
+    return [f"{d}:\\" for i, d in enumerate(string.ascii_uppercase) if mask >> i & 1]
 
 
 def _day(value) -> str:
@@ -700,9 +707,7 @@ class HandheldApp(tk.Frame):
                         if e.is_file() and e.name.lower().endswith(tuple(suffixes))
                         and suffixes]
         else:
-            roots = [os.path.expanduser("~")] + (
-                [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
-                if os.name == "nt" else ["/"])
+            roots = [os.path.expanduser("~")] + (_drives() if os.name == "nt" else ["/"])
             choices = [(r, r, True) for r in roots]
 
         def pick(index: int) -> None:

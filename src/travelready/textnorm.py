@@ -164,7 +164,7 @@ def redact_paths(text: str) -> str:
     TravelReady holds no credentials, API keys or tokens: it reads a public
     site anonymously and never authenticates, so there is no secret in its log
     to remove. What a log does carry is file paths, and on Windows those
-    contain the account name — ``C:\\Users\\SHAHZ\\...`` identifies a person as
+    contain the account name — ``C:\\Users\\name\\...`` identifies a person as
     surely as a name would. Diagnostics are written to be pasted into a bug
     report, so the account name is replaced before the text leaves the
     application.
