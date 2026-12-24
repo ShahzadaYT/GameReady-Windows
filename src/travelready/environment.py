@@ -261,6 +261,18 @@ def on_charger() -> Optional[bool]:
     return {0: False, 1: True}.get(status[0])
 
 
+def battery_percent() -> Optional[int]:
+    """``None`` when there is no battery or Windows does not say."""
+    if not sys.platform.startswith("win"):
+        return None
+    import ctypes
+
+    status = (ctypes.c_ubyte * 12)()         # SYSTEM_POWER_STATUS
+    if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(status)):
+        return None
+    return status[2] if status[2] <= 100 else None
+
+
 def restart_waiting() -> bool:
     """True when Windows Update or servicing has a restart pending."""
     try:

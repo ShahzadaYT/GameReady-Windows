@@ -17,9 +17,9 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
-from .. import (__version__, appstate, classification, device as device_mod,
+from .. import (__version__, appstate, checks, classification, device as device_mod,
                 discovery, doctor, environment, history, launch_tester as lt, launchers, offline,
-                prepare_run, tasks)
+                prepare_run, report, tasks)
 from ..apppaths import data_dir, data_file
 from ..library import (LIBRARY_FILE, SCAN_FOLDERS_FILE, VERIFY_AUTO, GameEntry, export_games,
                        import_games, load_library, load_scan_folders, merge_library_updates,
@@ -30,8 +30,7 @@ from ..textnorm import atomic_write, plain_error
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
                     Trip)
 
-STORES = {"steam": "Steam", "epic": "Epic", "xbox": "Xbox", "ea": "EA", "ubisoft": "Ubisoft",
-          "battlenet": "Battle.net", "gog": "GOG"}
+STORES = checks.STORES
 ALREADY_SET = "Already set this way."
 UNCLOSABLE = prepare_run.UNCLOSABLE
 
@@ -71,6 +70,8 @@ class EngineBackend:
         self._sizes: Dict[str, str] = {}             # id -> "61 GB", or "" if not known
         self._unreached: set = set()                 # previews made without the network
         self._device = "Looking…"
+        self._checks: Optional[checks.Checks] = None
+        self._saving = threading.Lock()         # the run's thread saves too
         self._launchers: Dict[str, Optional[bool]] = {}
         self.state = appstate.AppState(environment=environment.current(check_network=False))
         entries, self.load_message = load_library(data_file(LIBRARY_FILE))
@@ -166,11 +167,13 @@ class EngineBackend:
 
         def game_done(_entry) -> None:
             count[0] += 1
-            self.post(self._try_save)
+            self._try_save()        # here, on the run's thread: a kill then loses nothing
 
         return show, game_done
 
     def _probe(self) -> None:
+        entries = self._entries()
+
         def work() -> None:
             device = device_mod.resolve_device()
             found = {}
@@ -180,6 +183,11 @@ class EngineBackend:
                 except Exception:           # one store's probe must not hide the others
                     found[key] = None
             self.post(lambda: self._probed(device, found))
+            try:                    # manifests may sit on a slow drive: after the rest
+                result = checks.check(entries)
+            except Exception:       # the step cards then say to check by hand
+                result = checks.Checks()
+            self.post(lambda: self._checked(result))
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -189,9 +197,19 @@ class EngineBackend:
         if self.app is not None and self.app.screen == "settings":
             self.app.refresh()
 
+    def _checked(self, result) -> None:
+        self._checks = result
+        if self.app is not None and self.app.screen == "trip":
+            self.app.refresh()
+
+    def check_again(self) -> None:
+        self._checks = None
+        self._probe()
+
     # -- library -------------------------------------------------------------
     def _save(self) -> None:
-        save_library(self.state.entries, data_file(LIBRARY_FILE))
+        with self._saving:
+            save_library(self.state.entries, data_file(LIBRARY_FILE))
 
     def _try_save(self) -> bool:
         """For runs: a full disk is reported at the end, it does not stop them."""
@@ -263,7 +281,7 @@ class EngineBackend:
         minutes = None
         if step == "prepare":
             minutes = _minutes([i.best_installation().entry.name for i in startable])
-        return Trip(trip.return_date, games, step, count, ready_until, minutes)
+        return Trip(trip.return_date, games, step, count, ready_until, minutes, self._checks)
 
     def steam_root(self) -> str:
         """Where Steam is, for its cover pictures. Called from the picture thread."""
@@ -295,6 +313,15 @@ class EngineBackend:
             prefs.preset if prefs.preset in catalog.PRESETS else "balanced",
             catalog.can_write_any(),
         )
+
+    def view(self):
+        prefs = Preferences.load()
+        return str(prefs.games_sort), str(prefs.games_store), str(prefs.games_status)
+
+    def set_view(self, sort: str, store: str, status: str) -> None:
+        prefs = Preferences.load()
+        prefs.games_sort, prefs.games_store, prefs.games_status = sort, store, status
+        prefs.save()
 
     # -- settings ------------------------------------------------------------
     def _settings_key(self, entry: GameEntry) -> tuple:
@@ -534,8 +561,9 @@ class EngineBackend:
 
         def work():
             blockers, warnings = prepare_run.preflight()
-            return blockers, warnings, prepare_run.plan_run(
-                identities, options, env=environment.current())
+            plan = prepare_run.plan_run(identities, options, env=environment.current())
+            update = checks.update_warning([i.best_installation().entry for i in plan[0]])
+            return blockers, ([update] if update else []) + warnings, plan
 
         def done(result) -> None:
             blockers, warnings, (targets, skipped) = result
@@ -575,6 +603,7 @@ class EngineBackend:
                 run.unsaved.append("your game list")
             self.state.invalidate_readiness()
             self.app.refresh()
+            self.check_again()      # Steam may have taken updates during the run
             text = prepare_run.render_run_report(run, self.state.identities)
             buttons = [("Close", None)]
             if run.causes:
@@ -678,6 +707,11 @@ class EngineBackend:
             "Start and close these games?",
             ", ".join(f"{e.name} ({_store(e.launcher)})" for e in entries),
             (("Cancel", None), ("Start", lambda: self._start_games(entries))))
+
+    def _one_per_store(self) -> Optional[str]:
+        entries = self._entries()
+        return self._task("Choosing one game per store",
+                          lambda: lt.one_per_store(entries), self._confirm_start)
 
     # -- adding and removing -------------------------------------------------
     def scan(self) -> Optional[str]:
@@ -806,6 +840,38 @@ class EngineBackend:
 
         return self._task("Checking this PC", work, done)
 
+    def problem_report(self) -> Optional[str]:
+        device, identities = self._device, self.state.identities
+        return self._task("Collecting the report", lambda: report.build(device, identities),
+                          self._show_report)
+
+    def _show_report(self, files) -> None:
+        names = list(files)
+
+        def pick(index: int) -> None:
+            self.app.choose(names[index],
+                            [(line,) for line in report.lines_of(files[names[index]])],
+                            columns=(0.0,),
+                            buttons=(("Back", lambda: self._show_report(files)),))
+
+        def save(folder: str) -> None:
+            try:
+                path = report.save(files, folder)
+            except OSError as exc:
+                self.app.dialog("The report was not saved", plain_error(exc))
+                return
+            self.app.dialog("Saved", f"{path.name} is in the folder you chose. "
+                                     "Nothing was sent.")
+
+        self.app.choose(
+            "Problem report", [(name, f"{len(files[name].splitlines())} lines")
+                               for name in names],
+            message="These files go into one zip. Select one to read it. Names, IDs and "
+                    "folders are removed; game names stay. Nothing is sent.",
+            columns=(0.0, 0.7), on_pick=pick,
+            buttons=(("Cancel", None), ("Save to a folder", lambda: self.app.browse(
+                "Choose where to save the report", save))))
+
     def _choose_device(self) -> None:
         keys = [""] + list(device_mod.KNOWN_DEVICES)
         names = ["Detect automatically"] + [device_mod.device_name(k) for k in keys[1:]]
@@ -844,8 +910,7 @@ class EngineBackend:
             return (("Set the return date", self.app.pick_return_date),
                     ("Xbox offline permissions: since when",
                      lambda: self._ask_xbox_date(self.app.refresh)),
-                    ("Start one game per store (sign-in check)", lambda: self._confirm_start(
-                        lt.one_per_store(self._entries()))),
+                    ("Start one game per store (sign-in check)", self._one_per_store),
                     ("Rehearse every game offline", lambda: self.rehearse(None)),
                     ("Open airplane mode settings", offline.open_airplane_settings),
                     ("Continue an unfinished run", self.resume),
@@ -887,16 +952,7 @@ class EngineBackend:
 
 def size_on_disk(entry: GameEntry) -> str:
     """What Steam's manifest says the game takes, as "61 GB"; ``''`` if not known."""
-    appid = catalog.steam_appid(entry)
-    if entry.launcher != "steam" or not appid or not entry.install_dir:
-        return ""
-    steamapps = Path(entry.install_dir).parent.parent      # steamapps/common/<game>
-    try:
-        with open(steamapps / f"appmanifest_{appid}.acf", encoding="utf-8",
-                  errors="ignore") as manifest:
-            found = re.search(r'"SizeOnDisk"\s+"(\d{1,15})"', manifest.read(200_000))
-    except OSError:
-        return ""
+    found = re.search(r'"SizeOnDisk"\s+"(\d{1,15})"', checks.manifest(entry))
     size = int(found[1]) if found else 0
     if size >= 1024 ** 3:
         return f"{round(size / 1024 ** 3)} GB"

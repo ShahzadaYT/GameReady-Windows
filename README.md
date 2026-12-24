@@ -24,7 +24,7 @@ install: right-click the zip, choose **Extract All**, then open
 `TravelReady.exe` in the extracted folder. Keep the `_internal` folder next to
 it.
 
-> **0.6.1 is new.** It has not been tested on a handheld or with real games
+> **0.7.0 is new.** It has not been tested on a handheld or with real games
 > yet. If you try it, please
 > [tell us how it went](https://github.com/ShahzadaYT/GameReady-Windows/issues).
 
@@ -49,20 +49,28 @@ Get-FileHash .\TravelReady-windows-x64.zip -Algorithm SHA256
 - **Shows your games as cover tiles**, using the pictures Steam already saved
   on your PC. Other games get a plain coloured tile. Each tile has the game's name, store and status under it. Nothing is
   downloaded.
+- **Checks before you start:** which stores look signed in, which Steam games
+  have an update waiting, battery and free disk space. A step it cannot check
+  says so.
+- **Finds a game in a long list:** search, jump to the next letter, sort, and
+  filter by store or status
+- **Saves a problem report** as one zip file, with names and folders removed.
+  You see what goes in first, and nothing is sent.
 - **Starts a game** with **Play** on its page. TravelReady does not close or
   record that start.
 - **Tests games in airplane mode**, so you know which ones really start without
   the internet
 - **Suggests graphics settings** with three presets: Battery (30 fps),
   Balanced (40 fps, or 30) and Performance (60 fps)
-- **Works with a controller:** D-pad or left stick, A, B, X, LB and RB
+- **Works with a controller:** D-pad or left stick, A, B, X, Y, LB and RB
 
 ## Before a trip
 
 1. Connect the charger and the internet. Open each store app once and check
    that you are signed in.
 2. In the Xbox app, turn on **Settings > App > Offline permissions**.
-3. Open TravelReady. On **Trip**, press **Scan for games**.
+3. Open TravelReady. On **Trip**, press **Scan for games**. Open the step
+   cards to see what still needs you.
 4. Press **Get ready**, set the day you are back, check the list and
    choose **Start**. Leave the device alone until it finishes. A large library
    can take hours, so overnight is a good time.
@@ -75,7 +83,8 @@ Get-FileHash .\TravelReady-windows-x64.zip -Algorithm SHA256
 ### What each status means
 
 **Trip** counts a game as ready once it has started, online or offline. A step
-marked **Check this yourself** is one TravelReady cannot check.
+marked **Check this yourself** is one TravelReady cannot check. Only Steam
+tells whether you are signed in; for the other stores, open them and look.
 
 | On a tile | Meaning |
 |---|---|
@@ -112,7 +121,7 @@ file itself:
 The page shows each setting as it is now and as it would be. **Apply** backs up
 the file first, **Undo** puts it back, and both are refused while the game is
 running. Nothing is applied on a device TravelReady does not recognise; you can
-say which handheld you have under **Settings > Trip tools and diagnostics >
+say which handheld you have under **Settings > Tools and diagnostics >
 Choose this device**. Whether each game keeps a changed value after it has been
 played has not been tested yet.
 
@@ -129,14 +138,17 @@ More detail:
 
 ## If something goes wrong
 
+- **A game is hard to find:** on **Games**, press **Search**, or **Y** to jump
+  to the next letter.
 - **A game is missing:** open **Games > Add or manage**. You can add a folder,
   or look in **Hidden games and other programs**.
-- **Something does not work:** open **Settings > Trip tools and diagnostics >
+- **Something does not work:** open **Settings > Tools and diagnostics >
   Diagnostics**.
-- **Report a problem:** open an
-  [issue](https://github.com/ShahzadaYT/GameReady-Windows/issues) and attach
-  `launch.log` from the folder below. Your Windows account name is removed from
-  it, but it lists your games and folders, so read it first.
+- **Report a problem:** open **Settings > Save a problem report**, then attach
+  the zip to an
+  [issue](https://github.com/ShahzadaYT/GameReady-Windows/issues). Account,
+  computer and folder names are removed, but it lists your games, so read it
+  first.
 
 Everything TravelReady saves is in `%LOCALAPPDATA%\TravelReady`. To remove the
 app, delete that folder and the one you extracted.

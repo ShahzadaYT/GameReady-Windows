@@ -9,6 +9,7 @@ import tkinter as tk
 from dataclasses import replace
 from datetime import date
 
+from ..checks import CHECK, MISSING, SIGNED_IN, Checks, StoreCheck
 from .gamepad import GamepadPoller
 from .handheld import HandheldApp
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
@@ -54,6 +55,13 @@ class DemoBackend:
         self.default_preset = "balanced"
         self.applied = set()
         self.sources = {"deckverified": True}
+        self.shown = ("name", "", "")
+        self.checks = Checks(
+            (StoreCheck("Steam", 3, SIGNED_IN, "Installed, signed in"),
+             StoreCheck("Epic", 1, CHECK, "Installed. Open Epic and check"),
+             StoreCheck("Xbox", 1, CHECK, "Installed. Open Xbox and check"),
+             StoreCheck("GOG", 1, MISSING, "Not installed")),
+            ("Signal Fox",), (), 3, 5)
 
     def trip(self) -> Trip:
         waiting = sum(1 for g in self.games if g.auto)
@@ -67,7 +75,19 @@ class DemoBackend:
         if not self.games:
             step = "scan"
         return Trip(self.return_date, tuple(self.games), step, waiting, date(2027, 1, 19),
-                    self.minutes)
+                    self.minutes, self.checks if self.games else None)
+
+    def view(self):
+        return self.shown
+
+    def set_view(self, sort, store, status):
+        self.shown = (sort, store, status)
+
+    def check_again(self):
+        self._record("check_again")
+
+    def problem_report(self):
+        self._record("problem_report")
 
     def play(self, game_id):
         self._record("play", game_id)

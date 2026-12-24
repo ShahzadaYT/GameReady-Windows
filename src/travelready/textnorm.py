@@ -15,10 +15,14 @@ carry different risk:
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import time
 import unicodedata
+import json
+import shutil
+import threading
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
 #: Trademark and quotation noise. Removed *before* NFKD, because NFKD
@@ -125,9 +129,35 @@ def atomic_write(path, text: str, *, encoding: str = "utf-8") -> None:
 
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(target.name + ".tmp")
-    tmp.write_text(text, encoding=encoding)
-    _replace(tmp, target)
+    if target.suffix == ".json":
+        keep_damaged(target)
+    # One temporary file per writer: two at once must not share it.
+    tmp = target.with_name(f"{target.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(text, encoding=encoding)
+        _replace(tmp, target)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)     # a full disk must not keep the half
+        except OSError:
+            pass
+        raise
+
+
+def keep_damaged(target) -> None:
+    """Before a JSON file is written over: keep a copy if it cannot be read.
+
+    A damaged file reads as empty, so the write would otherwise lose it for good.
+    """
+    try:
+        json.loads(target.read_bytes().decode("utf-8-sig"))
+    except OSError:
+        pass                    # missing, or another writer has it this instant
+    except (ValueError, RecursionError):
+        try:
+            shutil.copyfile(target, target.with_name(target.name + ".damaged"))
+        except OSError:
+            pass
 
 
 def atomic_write_bytes(path, payload: bytes) -> None:
@@ -205,6 +235,9 @@ def plain_error(exc: BaseException) -> str:
         return "Windows did not allow that file to be opened or changed."
     if isinstance(exc, FileNotFoundError):
         return "A file or folder that was needed was not found."
+    if isinstance(exc, OSError) and (exc.errno == errno.ENOSPC
+                                     or getattr(exc, "winerror", None) in (39, 112)):
+        return "The disk is full. Free some space and try again."
     if isinstance(exc, OSError) and exc.strerror:
         return _PATH.sub(_file_name, exc.strerror)
     return _PATH.sub(_file_name, str(exc))

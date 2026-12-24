@@ -41,6 +41,14 @@ src/travelready/
     data/games/             the per-game files
 ```
 
+## Checks and the problem report
+
+`checks.py` answers what can be told without starting a store or reading a
+password, token or cookie: whether a store is installed, whether Steam is signed
+in, and which Steam games have an update waiting (`appmanifest_*.acf`). It never
+keeps an account name. `report.py` builds the problem report: redacted text
+only, shown before it is saved, and never sent.
+
 ## Pictures and Play
 
 `ui/art.py` reads cover pictures from Steam's own

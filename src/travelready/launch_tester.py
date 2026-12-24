@@ -173,6 +173,9 @@ OUTCOME_AMBIGUOUS_OWNERSHIP = "AMBIGUOUS_OWNERSHIP"
 #: Default exit confirmation timeout after cleanup (seconds).
 EXIT_CONFIRM_TIMEOUT = 15.0
 
+#: A check reads the clock every second or so. A longer gap means the PC slept.
+SLEPT_AFTER = 60.0
+
 _ACTIVE_SESSION_LOCK = threading.Lock()
 _ACTIVE_SESSION_ID: Optional[str] = None
 
@@ -248,6 +251,8 @@ class TestResult:
     #: "asked", "forced", "still open" or "" when there was nothing to close.
     close_method: str = ""
     #: "online" or "offline" once the run loop saw that hold throughout, else "".
+    #: The PC slept during the check, so nothing it saw counts.
+    slept: bool = False
     network: str = ""
     started_at: str = field(default_factory=_now_iso)
     finished_at: str = ""
@@ -330,14 +335,15 @@ def can_auto_close(entry: GameEntry) -> tuple[bool, str]:
     we create the process ourselves, know its process name, or can track new
     processes inside its install directory.
     """
-    if effective_launch_method(entry) == METHOD_EXE and is_valid_executable(entry.exe_path):
-        return True, "launched directly"
     if package_family(entry):
         return True, "known app package"
     if entry.process_names():
         return True, "known process name"
     if safe_install_dir(entry):
         return True, "trackable install directory"
+    # Last: it asks the disk, and a game's drive may not be answering.
+    if effective_launch_method(entry) == METHOD_EXE and is_valid_executable(entry.exe_path):
+        return True, "launched directly"
     return False, "no way to identify or close the launched game"
 
 
@@ -674,7 +680,7 @@ def run_test(
     validation_time: Optional[float] = None,
     exit_timeout: float = EXIT_CONFIRM_TIMEOUT,
     table: Optional[ProcessTable] = None,
-    clock: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     starter: Optional[Callable] = None,
 ) -> TestResult:
@@ -702,15 +708,25 @@ def run_test(
 
     session_id = uuid.uuid4().hex[:12]
     _ACTIVE_SESSION_ID = session_id
+    ticks = [clock(), False]            # the last time read, and whether time jumped
+
+    def watched() -> float:
+        now = clock()
+        ticks[1] = ticks[1] or now - ticks[0] > SLEPT_AFTER
+        ticks[0] = now
+        return now
+
     try:
-        return _run_test_locked(
+        result = _run_test_locked(
             entry=entry, session_id=session_id, mode=mode, stop_event=stop_event,
             on_progress=on_progress, on_pid=on_pid, on_phase=on_phase,
             manual_confirm=manual_confirm, cleanup=cleanup,
             smoke_duration=smoke_duration, launch_timeout=launch_timeout,
             validation_time=validation_time, exit_timeout=exit_timeout,
-            table=table, clock=clock, sleep=sleep, starter=starter,
+            table=table, clock=watched, sleep=sleep, starter=starter,
         )
+        result.slept = ticks[1]
+        return result
     finally:
         _ACTIVE_SESSION_ID = None
         _ACTIVE_SESSION_LOCK.release()
@@ -731,7 +747,7 @@ def _run_test_locked(
     validation_time: Optional[float] = None,
     exit_timeout: float = EXIT_CONFIRM_TIMEOUT,
     table: Optional[ProcessTable] = None,
-    clock: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     starter: Optional[Callable] = None,
 ) -> TestResult:
@@ -937,8 +953,14 @@ def _run_test_locked(
     # -- nothing detected --------------------------------------------------
     if game_pid is None:
         result.game_process_detected = False
+        from . import checks        # it imports this module's neighbours
+
         adapter = _store_waiting(entry, table)
-        if adapter:
+        if adapter and checks.steam_state(entry) in ("update", "incomplete"):
+            # Not a sign-in: the store's other games must still be tried.
+            result.cause = "Steam has an update or download waiting"
+            log("Steam has an update or download waiting for this game.")
+        elif adapter:
             result.cause = f"Sign in to {adapter}"
             log(f"The {adapter} window is open and no game appeared: it may want a "
                 f"sign-in, an update or an agreement.")
@@ -1115,7 +1137,7 @@ def _cleanup(entry: GameEntry, result: TestResult, table: ProcessTable, game: Op
              log: Callable[[str], None], sleep,
              plan: Optional[DetectionPlan] = None,
              pre_existing: Optional[set] = None,
-             clock: Callable[[], float] = time.time,
+             clock: Callable[[], float] = time.monotonic,
              exit_timeout: float = EXIT_CONFIRM_TIMEOUT) -> None:
     """Close what this test started — and only that — then confirm exit.
 
@@ -1302,7 +1324,7 @@ def record(entry: GameEntry, result: TestResult) -> None:
 
 def _append_log(lines: Sequence[str]) -> None:
     try:
-        with open(data_file("launch.log"), "a", encoding="utf-8") as fh:
+        with open(data_file("launch.log"), "a", encoding="utf-8", errors="replace") as fh:
             fh.writelines(f"{_now_iso()} {line}\n" for line in lines)
     except OSError:
         pass                                  # a full disk must not end the run
@@ -1319,7 +1341,7 @@ def run_sequential_queue(
     validation_time: Optional[float] = None,
     exit_timeout: float = EXIT_CONFIRM_TIMEOUT,
     table: Optional[ProcessTable] = None,
-    clock: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     starter: Optional[Callable] = None,
     manual_confirm: Optional[Callable[[GameEntry], bool]] = None,
@@ -1416,6 +1438,16 @@ def run_sequential_queue(
         return False
 
     def run_one(entry: GameEntry) -> Optional[TestResult]:
+        try:
+            return start(entry)
+        except Exception as exc:        # one game must not end the run
+            say(f"    error: {exc}")
+            _append_log([redact(f"'{entry.name}' raised an error: {exc}")])
+            # It may have been started: nothing else starts while it runs.
+            watches.append((entry.name, build_detection_plan(entry), set(), [], False))
+            return None
+
+    def start(entry: GameEntry) -> Optional[TestResult]:
         if runner is not None:
             return runner(entry)
 
@@ -1432,7 +1464,7 @@ def run_sequential_queue(
         )
 
     def run_all() -> None:
-        started_at, index, drops = clock(), 0, 0
+        started_at, index, drops, naps = clock(), 0, 0, 0
         while index < len(queue):
             entry = queue[index]
             if stopped():
@@ -1477,8 +1509,19 @@ def run_sequential_queue(
             if watch:
                 watches.append((*watch, True))
             _append_log(getattr(result, "notes", None) or [])
+            # Sleep makes every wait in a check meaningless: run it again.
+            slept = getattr(result, "slept", False) and not stopped()
+            if slept:
+                naps += 1
+                if naps <= 2:
+                    say(f"The device slept while '{entry.name}' was starting. Checking it again.")
+                    wait_until_closed()
+                    continue
+                result.status, result.cause = STATUS_NEEDS_YOU, "The device slept while it started"
             # A launch that lost the internet proves nothing: run it again.
-            if offline and result is not None and not stopped():
+            if slept:
+                pass                    # no network is noted, so a rehearsal records nothing
+            elif offline and result is not None and not stopped():
                 if environment.network_answers():
                     halt(f"The network came back while '{entry.name}' was "
                          f"starting, so it was not recorded.")
@@ -1498,7 +1541,7 @@ def run_sequential_queue(
                 result.status, result.cause = STATUS_NEEDS_YOU, "The internet kept dropping"
             elif result is not None and not stopped():
                 result.network = "online"
-            drops = 0
+            drops = naps = 0
             state.completed.append((entry, result))
             if on_result:
                 on_result(entry, result)

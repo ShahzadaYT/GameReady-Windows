@@ -221,10 +221,12 @@ def test_down_from_the_top_bar_reaches_the_main_button_then_the_grid():
         app.set_focus(app.item("tab:trip"))
         app.press("DPAD_DOWN")
         assert app.focused.key == "main"
+        app.press("DPAD_DOWN")                      # the step cards are between
+        assert app.focused.key == "step:3"
         app.press("DPAD_DOWN")
         assert app.focused.key == "trip"
         app.press("DPAD_UP")
-        assert app.focused.key == "main"
+        assert app.focused.key.startswith("step:")
     finally:
         root.destroy()
 
@@ -472,7 +474,8 @@ def test_play_without_a_way_to_start_says_so(monkeypatch):
 @pytest.mark.parametrize("error, shown", [
     (PermissionError(13, "Access is denied", r"C:\Users\Someone\a.ini"),
      "Windows did not allow that file to be opened or changed."),
-    (OSError(28, "No space left on device", r"D:\x"), "No space left on device"),
+    (OSError(28, "No space left on device", r"D:\x"),
+     "The disk is full. Free some space and try again."),
     (ValueError(r"Failed to replace C:\Users\Some One\Docs\options.xml"),
      "Failed to replace options.xml"),
     (ValueError(r"Cannot back up '\\server\share\saves\a.ini': busy"),

@@ -198,6 +198,11 @@ def evaluate(entry, trip: Optional[Trip] = None) -> GameStatus:
                 trip.windows_build
                 and entry.offline_verified_build != trip.windows_build)):
             proven = None
+    # A day's grace for time zones. Later than that, the PC's date has gone back.
+    ahead = datetime.now(timezone.utc) + timedelta(days=1)
+    if any(stamp and stamp > ahead for stamp in (online, proven)):
+        return needs("check the date", "The last launch is dated after today. Check the date "
+                     "on this PC, then launch it again.")
     if online is None and proven is None:
         if result == "PASS":
             return needs("launch it again", "Launched, not confirmed online. Launch it again.")

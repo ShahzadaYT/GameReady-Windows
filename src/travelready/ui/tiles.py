@@ -57,6 +57,10 @@ class Tile:
     tint: str                   # the colour of the status line
 
 
+#: A window taller than this (at 100% scaling) is not a handheld's screen.
+LARGE = 850
+
+
 class TileGrid(tk.Canvas):
     """A scrolling grid drawn on one canvas; only whole rows are ever shown."""
 
@@ -97,8 +101,11 @@ class TileGrid(tk.Canvas):
         names = 2 if height >= px(self, 190) + 4 * line else 1
         text_h = (names + 2) * line + px(self, 10)      # name, store, status
         natural = px(self, 215) + text_h
+        # A large window (more than a handheld has at any scaling) keeps a poster's
+        # shape: a wider cover cuts off the titles at the top and bottom of the art.
+        large = self.winfo_toplevel().winfo_height() > px(self, LARGE)
         # Another row only while each cover stays tall enough for a poster's shape.
-        rows = max(1, (height + gap) // (px(self, 170) + text_h + gap))
+        rows = max(1, (height + gap) // (px(self, 225 if large else 170) + text_h + gap))
         tile_h = max(text_h, min((height - gap * (rows - 1)) // rows, natural * 5 // 4))
         cover = tile_h - text_h
         if cover < px(self, 48):        # too little room for a picture worth seeing
@@ -123,6 +130,16 @@ class TileGrid(tk.Canvas):
             if w >= px(self, 150) and tall >= smallest and wide * tall > best:
                 best, cover, tile_h, tile_w = wide * tall, tall, tall + text_h, wide
                 cols, rows = c, r
+        if cover and large:
+            if len(self.tiles) >= cols and tile_w * 3 // 2 < cover:
+                across = -(-(room + gap) // (wanted + gap))     # one more, narrower
+                narrow = (room - gap * (across - 1)) // across
+                if narrow >= px(self, 150):
+                    cols, tile_w = across, narrow
+                    cover = min(cover, tile_w * 3 // 2)
+                    tile_h = cover + text_h
+                    rows = max(1, (height + gap) // (tile_h + gap))
+            tile_w = max(min(tile_w, cover * 2 // 3), min(px(self, 150), tile_w))
         return {"cols": cols, "rows": rows, "w": tile_w, "h": tile_h, "cover": cover,
                 "gap": gap, "line": line, "names": names, "width": width, "height": height}
 
@@ -166,6 +183,12 @@ class TileGrid(tk.Canvas):
             if self.on_select:
                 self.on_select()
         return True
+
+    def select(self, index: int) -> None:
+        self.index = max(0, min(index, len(self.tiles) - 1))
+        self._reveal()
+        if self.on_select:
+            self.on_select()
 
     def activate(self) -> None:
         if self.tiles:

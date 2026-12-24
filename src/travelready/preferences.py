@@ -40,6 +40,10 @@ class Preferences:
     #: Whether Deck Verified reports are used when choosing settings.
     deck_verified: bool = True
     game_presets: Dict[str, str] = field(default_factory=dict)
+    #: How the Games screen is sorted and filtered; "" shows every store or status.
+    games_sort: str = "name"
+    games_store: str = ""
+    games_status: str = ""
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "Preferences":

@@ -1,13 +1,12 @@
 """The window: one handheld screen set over the real engines."""
 from __future__ import annotations
 
-import hashlib
 import os
 import sys
 import tkinter as tk
 
 from . import __version__
-from .apppaths import data_dir, resource_dir
+from .apppaths import mutex_name, resource_dir
 
 #: Pixels per inch at 100% Windows display scaling.
 BASE_DPI = 96.0
@@ -86,9 +85,7 @@ def already_running() -> bool:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = wintypes.HANDLE
     kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
-    folder = os.path.normcase(str(data_dir())).encode("utf-8")
-    _held.append(kernel32.CreateMutexW(None, False,
-                                       "Local\\TravelReady-" + hashlib.sha1(folder).hexdigest()))
+    _held.append(kernel32.CreateMutexW(None, False, mutex_name()))
     return ctypes.get_last_error() == 183       # ERROR_ALREADY_EXISTS
 
 

@@ -8,7 +8,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 from enum import IntEnum
-from typing import Callable, Optional, Protocol, Sequence, Tuple
+from typing import Callable, List, Optional, Protocol, Sequence, Tuple
+
+from ..checks import CHECK, MISSING, NO_SIGN_IN, SIGNED_IN, Checks
+from ..textnorm import strip_noise
 
 PRESETS: Tuple[Tuple[str, str], ...] = (
     ("battery", "Battery"), ("balanced", "Balanced"), ("performance", "Performance"),
@@ -70,6 +73,7 @@ class Trip:
     count: int = 0                      # games to launch, or that need the user
     ready_until: Optional[date] = None  # for "ready"
     minutes: Optional[int] = None       # for "prepare", from earlier runs
+    checks: Optional[Checks] = None     # None: still being looked up
 
 
 #: A game's status on a tile: the words (longest first), a mark, and a kind of colour.
@@ -127,15 +131,49 @@ class Step:
     detail: str
 
 
+def _count(count: int, word: str = "game") -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _signed_out(trip: Trip) -> int:
+    return sum(g.status is Status.NEEDS_YOU and g.reason.startswith("sign in")
+               for g in trip.games)
+
+
+def _stores_step(trip: Trip) -> Step:
+    title, asked = "Stores signed in", _signed_out(trip)
+    stores = trip.checks.stores if trip.checks else ()
+    missing = [s.name for s in stores if s.state == MISSING]
+    if asked:
+        return Step(title, "attention", f"{_count(asked)} asked to sign in")
+    if missing:
+        return Step(title, "attention", f"{missing[0]} is not installed" if len(missing) == 1
+                    else f"{len(missing)} stores are not installed")
+    open_these = [s.name for s in stores if s.state == CHECK]
+    if stores and not open_these:
+        done = any(s.state == SIGNED_IN for s in stores)
+        return Step(title, "done", "Signed in" if done else "No sign-in needed")
+    if len(open_these) == 1:
+        return Step(title, "check", f"Open {open_these[0]} and check")
+    return Step(title, "check", f"Check {len(open_these)} stores yourself" if open_these
+                else "Check this yourself")
+
+
+def _updates_step(trip: Trip) -> Step:
+    title, checks = "Games updated", trip.checks
+    waiting = len(checks.updates) + len(checks.incomplete) if checks else 0
+    if waiting:
+        return Step(title, "attention", f"{_count(waiting)} waiting for Steam")
+    # Never "done": a manifest only says what Steam last heard, and other stores say nothing.
+    if checks and checks.steam_read:
+        return Step(title, "check", "Steam shows none waiting" if not checks.unread
+                    else "Check games outside Steam")
+    return Step(title, "check", "Check this yourself")
+
+
 def steps(trip: Trip) -> Tuple[Step, ...]:
     """The four things to do before leaving. What cannot be checked is never "done"."""
     games, total = trip.games, len(trip.games)
-    signed_out = sum(g.status is Status.NEEDS_YOU and g.reason.startswith("sign in")
-                     for g in games)
-    stores = (Step("Stores signed in", "attention",
-                   f"{signed_out} game{'' if signed_out == 1 else 's'} asked to sign in")
-              if signed_out else Step("Stores signed in", "check", "Check this yourself"))
-    updated = Step("Games updated", "check", "Check this yourself")
 
     def counted(title: str, count: int, word: str, stuck: bool) -> Step:
         if not total:
@@ -143,11 +181,115 @@ def steps(trip: Trip) -> Tuple[Step, ...]:
         state = "done" if count == total else "attention" if stuck else "todo"
         return Step(title, state, f"{count} of {total} {word}")
 
-    return (stores, updated,
+    return (_stores_step(trip), _updates_step(trip),
             counted("Start each online", ready_count(games), "started",
                     any(g.status <= Status.EXPIRES and not g.auto for g in games)),
             counted("Try in airplane mode", sum(g.status is Status.PROVEN for g in games),
                     "proven", any(g.status is Status.WONT_WORK for g in games)))
+
+
+@dataclass(frozen=True)
+class StepDetail:
+    title: str
+    message: str                            # what to do next
+    rows: Tuple[Tuple[str, str], ...] = ()  # (what, its state)
+    action: str = ""                        # "prepare" | "rehearse" | "check"
+
+
+def step_detail(index: int, trip: Trip) -> StepDetail:
+    """What a step card opens."""
+    step = steps(trip)[index]
+    checks = trip.checks
+    if index == 0:
+        rows = tuple((f"{s.name} ({_count(s.games)})", s.words)
+                     for s in (checks.stores if checks else ()))
+        asked = _signed_out(trip)
+        message = ((f"{_count(asked)} asked to sign in during the last run. " if asked else "")
+                   + "Open each store while online, sign in, and tick its remember-me box. "
+                   "TravelReady does not read passwords or account details, so it can only "
+                   "tell for Steam, while Steam is open.")
+        return StepDetail(step.title, message, rows, "check")
+    if index == 1:
+        rows = tuple([(n, "Update waiting in Steam") for n in (checks.updates if checks else ())]
+                     + [(n, "Not fully installed")
+                        for n in (checks.incomplete if checks else ())])
+        if rows:
+            message = ("Open Steam, finish these downloads, then press Get ready. An update "
+                       "can undo a game's preparation.")
+        else:
+            message = ("Open each store and let its updates finish before you prepare. ")
+            message += ("Steam shows no update waiting; it only learns of one while it is "
+                        "open. " if checks and checks.steam_read else "")
+            message += "For other stores, check this yourself."
+        return StepDetail(step.title, message, rows, "check")
+    if index == 2:
+        left = [g for g in trip.games if g.status < Status.LAUNCHED]
+        rows = tuple((g.name, "To prepare" if g.auto else g.badge) for g in left)
+        if not trip.games:
+            return StepDetail(step.title, "Scan for games first.")
+        if not left:
+            return StepDetail(step.title, "Every game has been started while online.")
+        ready = any(g.to_prepare for g in left)
+        return StepDetail(step.title, "Get ready starts and closes the games that are to "
+                          "prepare. Open a game marked Needs you to see what to do.",
+                          rows, "prepare" if ready else "")
+    left = [g for g in trip.games if g.status is not Status.PROVEN]
+    rows = tuple((g.name, "To prepare" if g.auto else g.badge) for g in left)
+    if not trip.games:
+        return StepDetail(step.title, "Scan for games first.")
+    if not left:
+        return StepDetail(step.title, "Every game has started with the internet off.")
+    ready = any(g.status is Status.LAUNCHED for g in left)
+    return StepDetail(step.title, "Turn on airplane mode, then rehearse: only that proves a "
+                      "game starts without the internet." if ready else
+                      "Start the games online first, then try them in airplane mode.",
+                      rows, "rehearse" if ready else "")
+
+
+# -- finding games ------------------------------------------------------------
+
+SORTS: Tuple[Tuple[str, str], ...] = (("name", "Name"), ("status", "Status"), ("store", "Store"))
+#: The words a tile says, as the choices of the status filter.
+STATUS_GROUPS = ("Needs you", "To prepare", "Expires too soon", "Won't work offline",
+                 "Launched online", "Works offline")
+
+
+def status_group(game: Game) -> str:
+    words = tile_status(game)[0][0]
+    return words if words in STATUS_GROUPS else "Needs you"
+
+
+def _folded(name: str) -> str:
+    return strip_noise(name).casefold()
+
+
+def find_games(games: Sequence[Game], text: str = "", sort: str = "name", store: str = "",
+               status: str = "") -> List[Game]:
+    """The games that match, in the chosen order. ``""`` for a choice means any."""
+    needle = _folded(text).strip()
+    found = [g for g in games if (not needle or needle in _folded(g.name))
+             and (not store or g.store == store)
+             and (not status or status_group(g) == status)]
+    order = {"status": lambda g: (STATUS_GROUPS.index(status_group(g)), _folded(g.name)),
+             "store": lambda g: (g.store.casefold(), _folded(g.name))}
+    return sorted(found, key=order.get(sort, lambda g: _folded(g.name)))
+
+
+def _group(game: Game, sort: str) -> str:
+    if sort == "status":
+        return status_group(game)
+    if sort == "store":
+        return game.store
+    first = next((c for c in _folded(game.name) if c.isalnum()), "#")
+    return "#" if first.isdigit() else first
+
+
+def jump(games: Sequence[Game], index: int, sort: str) -> int:
+    """The first game of the next letter (or status, or store), round to the start."""
+    if not games:
+        return 0
+    here = _group(games[index], sort)
+    return next((i for i in range(index + 1, len(games)) if _group(games[i], sort) != here), 0)
 
 
 @dataclass(frozen=True)
@@ -238,6 +380,10 @@ class Backend(Protocol):
     def play(self, game_id: str) -> Optional[str]: ...   # never records or closes anything
     def steam_root(self) -> str: ...                     # "" when there is no Steam
     def opened(self, game_id: str) -> None: ...
+    def view(self) -> Tuple[str, str, str]: ...       # sort, store, status
+    def set_view(self, sort: str, store: str, status: str) -> None: ...
+    def check_again(self) -> Optional[str]: ...       # stores and updates
+    def problem_report(self) -> Optional[str]: ...
     #: Menu entries for "games", "tools" or (with an ID) "game".
     def actions(self, where: str, game_id: Optional[str] = None
                 ) -> Sequence[Tuple[str, Callable[[], Optional[str]]]]: ...

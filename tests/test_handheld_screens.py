@@ -64,6 +64,7 @@ def test_prepare_apply_undo_with_the_controller_only(ui):
     assert app.focused.text == "Rehearse offline"
 
     app.press("DPAD_DOWN")
+    app.press("DPAD_DOWN")                          # past the step cards
     assert app.focused.key == "trip"
     app.press("A")                                  # first row: the worst one
     assert app.screen == "game" and app.game_id == "g0"

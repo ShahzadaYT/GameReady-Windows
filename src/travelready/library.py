@@ -214,8 +214,15 @@ class GameEntry:
 
     @classmethod
     def from_dict(cls, data: dict) -> "GameEntry":
-        known = {f.name for f in fields(cls)}
-        clean = {k: v for k, v in (data or {}).items() if k in known and v is not None}
+        clean = {}
+        for f in fields(cls):
+            value = (data or {}).get(f.name)
+            if value is None:
+                continue
+            # A hand-edited number where text belongs would fail far from here.
+            if f.type in ("str", str) and not isinstance(value, str):
+                value = str(value)
+            clean[f.name] = value
         return cls(**clean)
 
 
@@ -286,20 +293,30 @@ def load_library(path: Path) -> Tuple[List[GameEntry], str]:
 
     if isinstance(raw, list):           # very old: a bare list of games
         version, games = "1", raw
-    elif isinstance(raw, dict):
+    elif isinstance(raw, dict) and ("games" in raw or "entries" in raw):
         version = str(raw.get("version") or "1")
         games = raw.get("games") or raw.get("entries") or []
     else:
         return corrupt("unrecognised structure")
+    if not isinstance(games, list):
+        return corrupt("unrecognised structure")
 
     entries: List[GameEntry] = []
+    lost = 0
     for item in games:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+            lost += 1
             continue
         entry = GameEntry.from_dict(item)
         if not item.get("launcher"):
             entry.launcher = normalize_launcher(item.get("source"))
         entries.append(entry)
+
+    if lost:                    # the next save drops them: keep the file as it was
+        try:
+            shutil.copy2(path, path.with_name(path.name + ".damaged"))
+        except OSError:
+            pass
 
     from .discovery import repair_xbox_entry
     for entry in entries:

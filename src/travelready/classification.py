@@ -36,7 +36,9 @@ excluded instead of wondering where their game went.
 from __future__ import annotations
 
 import json
+import ntpath
 import os
+import threading
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -487,6 +489,9 @@ def game_files_evidence(exe_path: str) -> str:
     """
     if not exe_path or "://" in exe_path or exe_path.lower().startswith("shell:"):
         return ""
+    drive = ntpath.splitdrive(exe_path)[0]
+    if _is_network(drive) and not _answers(drive):
+        return ""
     folder = as_path(exe_path).parent
     for _ in range(3):
         parts = path_components(str(folder))
@@ -497,6 +502,35 @@ def game_files_evidence(exe_path: str) -> str:
             return found
         folder = folder.parent
     return ""
+
+
+def _is_network(drive: str) -> bool:
+    if drive.startswith(("\\\\", "//")):
+        return True
+    if os.name != "nt" or not drive:
+        return False
+    import ctypes
+
+    return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4     # DRIVE_REMOTE
+
+
+@lru_cache(maxsize=64)
+def _answers(drive: str, seconds: float = 0.3) -> bool:
+    """Whether a network drive answers at once. An offline share can hold a
+    listing for half a minute, and classification runs on the screens' thread."""
+    found = []
+
+    def ask() -> None:
+        try:
+            os.stat(drive + "\\")
+            found.append(True)
+        except OSError:
+            pass
+
+    worker = threading.Thread(target=ask, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return bool(found)
 
 
 @lru_cache(maxsize=2048)
@@ -562,6 +596,7 @@ def package_is_game(app_id: str) -> Optional[bool]:
 def clear_evidence_cache() -> None:
     """Forget cached folder listings, so the next classification looks again."""
     _folder_evidence.cache_clear()
+    _answers.cache_clear()
     getattr(package_folder, "cache_clear", lambda: None)()
 
 

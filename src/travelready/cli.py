@@ -31,11 +31,12 @@ from pathlib import Path
 from typing import List, Optional, Sequence
 
 from . import (
+    checks,
     __version__, classification, device as device_mod, discovery,
     doctor as doctor_mod, environment, history, identity as identity_mod,
     launch_tester as lt, launchers, offline, preferences, preparation, prepare_run, readiness,
 )
-from .apppaths import data_file
+from .apppaths import data_file, window_open
 from .library import (
     GameEntry, LIBRARY_FILE, SCAN_FOLDERS_FILE, LAUNCHERS, export_games,
     import_games, load_library, load_scan_folders, merge_library_updates,
@@ -312,9 +313,16 @@ def cmd_prepare(args) -> int:
               file=sys.stderr)
         options.launch = False
 
+    if window_open():       # both would write the same list
+        print("TravelReady's window is open. Close it first, or prepare there.",
+              file=sys.stderr)
+        return 1
+
     if options.launch:
         blockers, warnings = prepare_run.preflight()
-        for line in blockers + warnings:
+        update = checks.update_warning(
+            [i.best_installation().entry for i in identities if i.best_installation()])
+        for line in blockers + ([update] if update else []) + warnings:
             print(line, file=sys.stderr)
         if blockers:
             return 1
@@ -337,6 +345,10 @@ def cmd_prepare(args) -> int:
 
 def cmd_rehearse(args) -> int:
     """Start each game with the network off; only this proves offline play."""
+    if window_open():
+        print("TravelReady's window is open. Close it first, or rehearse there.",
+              file=sys.stderr)
+        return 1
     if environment.network_answers():
         offline.open_airplane_settings()
         print("Turn on airplane mode (and unplug any network cable), then run "
