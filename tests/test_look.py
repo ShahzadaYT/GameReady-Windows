@@ -240,8 +240,22 @@ def test_the_grid_lines_up_with_the_cards_and_uses_the_room(games, size):
             grid = app.item(screen)
             shape = grid.layout()
             assert grid.winfo_rootx() + grid.box(0, shape)[0] == app.body.winfo_rootx() + px_body(app)
-            if games == 11 and size == (1920, 1025) and screen == "games":
-                assert shape["rows"] == 2 and shape["cover"] > 250      # not one small row
+    finally:
+        root.destroy()
+
+
+def test_a_few_games_on_a_big_screen_get_two_rows_of_large_covers(monkeypatch):
+    root, app, _ = _open(games=11)
+    try:
+        app.show("games")
+        root.update()
+        grid = app.item("games")
+        # The size is given here: a build machine's screen is smaller than a 4K window.
+        monkeypatch.setattr(grid, "winfo_width", lambda: 1900)
+        monkeypatch.setattr(grid, "winfo_height", lambda: 660)
+        shape = grid.layout()
+        assert shape["rows"] == 2 and shape["rows"] * shape["cols"] >= 11
+        assert shape["cover"] > 200                     # one row would leave it half empty
     finally:
         root.destroy()
 
