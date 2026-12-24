@@ -232,3 +232,11 @@ Keys are never created — a setting the game does not already write is one whos
 placement and semantics TravelReady cannot be sure of.
 
 If a file cannot be parsed with confidence, no edit is offered at all.
+
+## Cover pictures and Play
+
+Cover pictures are read, never written, copied or downloaded. The file is read
+into memory and closed, so Steam can replace it at any time.
+
+**Play** starts a game only when you press it, through the checks above on what
+may be opened. TravelReady does not watch, close or record that start.

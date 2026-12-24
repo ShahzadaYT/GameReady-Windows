@@ -118,11 +118,11 @@ def test_first_run_is_empty_and_scan_fills_it(world, open_app, monkeypatch):
     monkeypatch.setattr(discovery, "auto_scan", lambda **k: [found])
     app, backend = open_app()
     assert app.item("main").text == "Scan for games"
-    assert app.item("trip").rows == []
+    assert app.item("trip").tiles == []
     press_on(app, "main")
     wait(app, lambda: not backend.busy and app.focused.key == "dialog:OK")
     app.press("A")
-    assert [r[0][0] for r in app.item("trip").rows] == ["Found Game"]
+    assert [t.name for t in app.item("trip").tiles] == ["Found Game"]
     assert "Found Game" in (data / "games.json").read_text(encoding="utf-8")
 
 
@@ -158,7 +158,7 @@ def test_prepare_asks_date_and_xbox_then_runs_exactly_the_shown_list(world, open
     monkeypatch.setattr(prepare_run, "plan_run", fake_plan)
     monkeypatch.setattr(prepare_run, "run_preparation", fake_run)
     app, backend = open_app()
-    assert app.item("main").text == "Prepare 2 games"
+    assert app.item("main").text == "Get ready"
     app.press("X")
     press_on(app, "dialog:Save")                          # the return date
     assert offline.Trip.load().return_date == date.today()

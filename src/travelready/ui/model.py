@@ -49,6 +49,7 @@ class Game:
     explanation: str = ""   # the full sentence, for the game page
     auto: bool = False      # Prepare sorts it out by itself: not a warning
     to_prepare: bool = False    # still has to be launched online
+    appid: str = ""             # Steam's, for the cover picture
 
     @property
     def badge(self) -> str:
@@ -68,6 +69,78 @@ class Trip:
     next_step: str                      # "scan" | "prepare" | "rehearse" | "ready" | "blocked"
     count: int = 0                      # games to launch, or that need the user
     ready_until: Optional[date] = None  # for "ready"
+    minutes: Optional[int] = None       # for "prepare", from earlier runs
+
+
+#: A game's status on a tile: the words (longest first), a mark, and a kind of colour.
+def tile_status(game: Game) -> Tuple[Tuple[str, ...], str, str]:
+    if game.auto:
+        return ("To prepare",), "\u25cb", "plain"
+    status = game.status
+    if status is Status.PROVEN:
+        return ("Works offline",), "\u2713", "good"
+    if status is Status.LAUNCHED:
+        return ("Launched online", "Online only"), "\u2713", "info"
+    if status is Status.EXPIRES:
+        return ("Expires too soon", "Expires"), "!", "attention"
+    if status is Status.WONT_WORK:
+        return ("Won't work offline", "Won't work"), "\u2715", "bad"
+    return (game.badge, "Needs you"), "!", "attention"
+
+
+def ready_count(games: Sequence[Game]) -> int:
+    """Games that have been started online or proven offline, and have not run out."""
+    return sum(g.status >= Status.LAUNCHED for g in games)
+
+
+def trip_line(trip: Trip) -> str:
+    """What stands between now and every game being ready, from the same statuses."""
+    parts = []
+    if trip.next_step == "prepare":
+        time = f", about {trip.minutes} min" if trip.minutes else ""
+        parts.append(f"{trip.count} to prepare{time}")
+    games = trip.games
+    for count, one, many in (
+        (sum(g.status is Status.NEEDS_YOU and not g.auto for g in games), "needs you", "need you"),
+        (sum(g.status is Status.EXPIRES for g in games), "expires too soon", "expire too soon"),
+        (sum(g.status is Status.WONT_WORK for g in games), "won't work offline",
+         "won't work offline"),
+        (sum(g.status is Status.LAUNCHED for g in games), "not tried offline yet",
+         "not tried offline yet"),
+    ):
+        if count:
+            parts.append(f"{count} {one if count == 1 else many}")
+    return ". ".join(parts) + "." if parts else ""
+
+
+@dataclass(frozen=True)
+class Step:
+    title: str
+    state: str                  # "done" | "attention" | "todo" | "check"
+    detail: str
+
+
+def steps(trip: Trip) -> Tuple[Step, ...]:
+    """The four things to do before leaving. What cannot be checked is never "done"."""
+    games, total = trip.games, len(trip.games)
+    signed_out = sum(g.status is Status.NEEDS_YOU and g.reason.startswith("sign in")
+                     for g in games)
+    stores = (Step("Stores signed in", "attention",
+                   f"{signed_out} game{'' if signed_out == 1 else 's'} asked to sign in")
+              if signed_out else Step("Stores signed in", "check", "Check this yourself"))
+    updated = Step("Games updated", "check", "Check this yourself")
+
+    def counted(title: str, count: int, word: str, stuck: bool) -> Step:
+        if not total:
+            return Step(title, "todo", "No games yet")
+        state = "done" if count == total else "attention" if stuck else "todo"
+        return Step(title, state, f"{count} of {total} {word}")
+
+    return (stores, updated,
+            counted("Start each online", ready_count(games), "started",
+                    any(g.status <= Status.EXPIRES and not g.auto for g in games)),
+            counted("Try in airplane mode", sum(g.status is Status.PROVEN for g in games),
+                    "proven", any(g.status is Status.WONT_WORK for g in games)))
 
 
 @dataclass(frozen=True)
@@ -103,6 +176,7 @@ class GameSettings:
 class GamePage:
     game: Game
     settings: GameSettings
+    size: str = ""                      # "61 GB"; "" when not known
 
 
 @dataclass(frozen=True)
@@ -154,6 +228,8 @@ class Backend(Protocol):
     def set_default_preset(self, preset: str) -> Optional[str]: ...
     def optimise(self) -> Optional[str]: ...
     def scan(self) -> Optional[str]: ...
+    def play(self, game_id: str) -> Optional[str]: ...   # never records or closes anything
+    def steam_root(self) -> str: ...                     # "" when there is no Steam
     def opened(self, game_id: str) -> None: ...
     #: Menu entries for "games", "tools" or (with an ID) "game".
     def actions(self, where: str, game_id: Optional[str] = None

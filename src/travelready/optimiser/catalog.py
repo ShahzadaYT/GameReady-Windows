@@ -15,13 +15,11 @@ Only keys listed in the game's own file are ever written.
 from __future__ import annotations
 
 import ctypes
-import ctypes
 import json
 import os
 import re
 import time
 import urllib.error
-import uuid
 import uuid
 from dataclasses import dataclass, field
 from datetime import date
@@ -31,7 +29,7 @@ from typing import Dict, List, Optional
 from .. import anticheat
 from ..apppaths import data_file, resource_dir
 from ..library import GameEntry
-from ..textnorm import atomic_write, squash
+from ..textnorm import atomic_write, plain_error, squash
 from . import transaction as tx
 from .configio import ConfigError, load_document
 from .deckverified import (
@@ -169,7 +167,7 @@ def preset_for(entry: GameEntry, prefs) -> str:
 
 def find_game(entry: GameEntry, games_dir: Optional[Path] = None) -> Optional[dict]:
     """The game file for ``entry``: by Steam ID, else exact title. Invalid files are ignored."""
-    appid = _appid(entry)
+    appid = steam_appid(entry)
     by_title = None
     for path in sorted(Path(games_dir or GAMES_DIR).glob("*.json")):
         data, problems = _load(path)
@@ -182,7 +180,7 @@ def find_game(entry: GameEntry, games_dir: Optional[Path] = None) -> Optional[di
     return by_title
 
 
-def _appid(entry: GameEntry) -> str:
+def steam_appid(entry: GameEntry) -> str:
     match = _STEAM_ID.search(f"{entry.launch_target} {entry.notes}")
     return next(filter(None, match.groups()), "") if match else ""
 
@@ -525,7 +523,7 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
 
     if chip and reports is None and not presets.get(chip, {}).get(preset):
         # Another store's copy has no Steam ID of its own.
-        appid = (_appid(entry) or (game or {}).get("store_ids", {}).get("steam")
+        appid = (steam_appid(entry) or (game or {}).get("store_ids", {}).get("steam")
                  or lookup_appid(entry.name, fetcher=fetcher, online=online))
         reports = fetch_reports(appid, fetcher=fetcher, online=online)
 
@@ -553,8 +551,8 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
         result.source = f"Deck Verified report ({report.device}, {stated}), deckverified.games"
         result.source_url = report.url
     else:
-        result.notes.append("Also in the game's menu: ray tracing, film grain and "
-                            "chromatic aberration off.")
+        result.notes.append("Also in the game's menu, if it has them: ray tracing, film grain "
+                            "and chromatic aberration off.")
     if (bundled or report) and source_chip != chip:
         result.source += ". Tested on a slower chip"
     if held:
@@ -581,7 +579,7 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
             result.file_hash = tx.file_hash(path)
             document = load_document(path, expected_format=config["format"])
         except (ConfigError, OSError, UnicodeError) as exc:
-            result.reason = f"The settings file could not be read safely: {exc}"
+            result.reason = f"The settings file could not be read safely: {plain_error(exc)}"
     result.file_path = path
     result.real_path = os.path.realpath(path) if path else ""
 

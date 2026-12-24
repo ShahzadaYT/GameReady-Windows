@@ -483,6 +483,32 @@ def _start_process(entry: GameEntry, command) -> tuple[Optional[object], Optiona
         return None, None, status, text
 
 
+def start_for_player(entry: GameEntry) -> str:
+    """The Play button: the same launch route as a check, and nothing else.
+
+    Nothing is watched, closed or recorded, so it can never count as prepared or
+    proven. Returns why the game could not be started, in words, or ``''``.
+    """
+    if active_session_id() is not None:
+        return "A game check is running. Try again when it has finished."
+    try:
+        command = build_command(entry)
+    except ValueError:
+        return ("TravelReady does not know how to start this game, or its program is no "
+                "longer there. Scan for games again, or start it from its store.")
+    _proc, _pid, status, error = _start_process(entry, command)
+    if not status and not error:
+        return ""
+    if status == STATUS_NOT_FOUND:
+        return "The game's program was not found. Scan for games again."
+    if status == STATUS_ACCESS_DENIED:
+        return ("Windows did not allow it. If the game has to run as administrator, "
+                "start it from its store or its own shortcut.")
+    if error.startswith(("Refusing", "Launching is only")):
+        return error
+    return "Windows could not start it. Start it from its store instead."
+
+
 def _launch_timeout_for(entry: GameEntry, override: Optional[float] = None) -> float:
     """Resolve the launch timeout, applying launcher-specific extensions."""
     if override:

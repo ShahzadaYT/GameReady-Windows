@@ -73,16 +73,16 @@ class Button(tk.Frame):
     def activate(self) -> None:
         self.button.invoke()
 
-    def move(self, _delta: int) -> bool:
+    def step(self, _direction: str) -> bool:
         return False
 
 
-def _measuring_fonts(widget: tk.Misc):
-    """One pair per window. A Font per list would be garbage after every redraw, and
+def measuring_fonts(widget: tk.Misc):
+    """Body, bold and title, one set per window. A Font per list would be garbage after every redraw, and
     whichever thread collected it, a worker included, would then call into Tk."""
     root = widget._root()
     if not hasattr(root, "_row_fonts"):
-        root._row_fonts = tkfont.Font(root, font=BODY), tkfont.Font(root, font=BOLD)
+        root._row_fonts = tuple(tkfont.Font(root, font=f) for f in (BODY, BOLD, TITLE))
     return root._row_fonts
 
 
@@ -111,7 +111,7 @@ class RowList(tk.Canvas):
         self.offset = 0
         self.empty = empty
         self.focused = False
-        self._font, self._bold = _measuring_fonts(self)
+        self._font, self._bold, _title = measuring_fonts(self)
         self._press: Optional[Tuple[int, int]] = None
         self._dragged = False
         self.bind("<Configure>", lambda _e: self._reveal())
@@ -130,6 +130,9 @@ class RowList(tk.Canvas):
         self.focused = on
         self.configure(highlightbackground=color, highlightcolor=color)
         self.redraw()
+
+    def step(self, direction: str) -> bool:
+        return direction in ("up", "down") and self.move(-1 if direction == "up" else 1)
 
     def move(self, delta: int) -> bool:
         """Move the selection; ``False`` at the ends, so focus can leave."""

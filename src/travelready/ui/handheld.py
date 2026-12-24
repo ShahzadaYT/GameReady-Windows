@@ -17,20 +17,21 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..apppaths import data_file
 from ..launch_tester import redact
+from ..textnorm import plain_error
+from .art import ArtCache
 from .gamepad import GamepadPoller
-from .model import NOT_PREPARED, PRESETS, Backend, Game, Status
+from .model import (PRESETS, Backend, Game, Status, ready_count, steps, tile_status,
+                    trip_line)
 from .theme import THEME, make_card
+from .tiles import Banner, Tile, TileGrid
 from .widgets import BODY, BOLD, RING, TITLE, Button, RowList, label, px, wrapped
 
 SECTIONS = (("trip", "Trip"), ("games", "Games"), ("settings", "Settings"))
 
-_PILL = {
-    Status.WONT_WORK: (THEME.danger, THEME.danger_bg),
-    Status.NEEDS_YOU: (THEME.warning, THEME.warning_bg),
-    Status.EXPIRES: (THEME.warning, THEME.warning_bg),
-    Status.LAUNCHED: (THEME.accent, THEME.info_bg),
-    Status.PROVEN: (THEME.success, THEME.success_bg),
-}
+_TINT = {"good": THEME.success, "info": THEME.accent, "attention": THEME.warning,
+         "bad": THEME.danger, "plain": THEME.text_primary}
+_STEP = {"done": ("\u2713", THEME.success), "attention": ("!", THEME.warning),
+         "todo": ("\u25cb", THEME.text_secondary), "check": ("?", THEME.accent)}
 
 def _keys(*pairs) -> str:
     return "      ".join(f"{key}  {what}" for key, what in pairs)
@@ -58,33 +59,9 @@ def _day(value) -> str:
     return f"{value.day} {value:%b}"
 
 
-def _pill(game: Game) -> Tuple[str, str]:
-    return (THEME.text_primary, THEME.bg_hover) if game.auto else _PILL[game.status]
-
-
-def summary(games: Sequence[Game]) -> str:
-    """The library in one line, best news first."""
-    counts = [
-        (sum(g.status is Status.PROVEN for g in games), "proven", "proven"),
-        (sum(g.status is Status.LAUNCHED for g in games), "launched online", "launched online"),
-        (sum(g.status is Status.EXPIRES for g in games), "expires too soon", "expire too soon"),
-        (sum(g.status is Status.NEEDS_YOU and not g.auto for g in games),
-         "needs you", "need you"),
-        (sum(g.status is Status.WONT_WORK for g in games), "won't work", "won't work"),
-        (sum(g.auto and g.reason != NOT_PREPARED for g in games),
-         "to launch again", "to launch again"),
-        (sum(g.auto and g.reason == NOT_PREPARED for g in games),
-         "not prepared yet", "not prepared yet"),
-    ]
-    return ", ".join(f"{n} {one if n == 1 else many}" for n, one, many in counts if n)
-
-
-def game_rows(games: Sequence[Game]):
-    return [
-        ((g.name, THEME.text_primary, None), (g.store, THEME.text_secondary, None),
-         (g.badge, *_pill(g)))
-        for g in games
-    ]
+def game_tile(game: Game) -> Tile:
+    words, icon, tint = tile_status(game)
+    return Tile(game.name, game.store, game.appid, words, icon, _TINT[tint])
 
 
 class HandheldApp(tk.Frame):
@@ -108,6 +85,9 @@ class HandheldApp(tk.Frame):
         self._next: Optional[Callable[[], None]] = None   # the Trip screen's main action
         self._next_text = ""
         self.on_close: Callable[[], None] = lambda: self.winfo_toplevel().destroy()
+        self._links: dict = {}        # (key, direction) -> key, where geometry would guess wrong
+        self._compact = False
+        self.art = ArtCache(self, backend.steam_root)
 
         self.top = tk.Frame(self, bg=THEME.bg_sidebar, padx=px(self, 12), pady=px(self, 6))
         self.top.pack(side="top", fill="x")
@@ -121,11 +101,24 @@ class HandheldApp(tk.Frame):
         for keysym, button in _KEYS.items():
             top.bind(f"<KeyPress-{keysym}>", lambda _e, b=button: self.press(b) or "break", add="+")
         top.bind("<FocusIn>", self._on_focus_in, add="+")
+        self.bind("<Configure>", self._on_resize)
 
         self.gamepad = gamepad
         self.refresh()
         if gamepad is not None:
             self.after(80, self._poll)
+
+    def _short(self) -> bool:
+        """Too little height for the banner and the roomy summary."""
+        return 1 < self.winfo_height() < px(self, 560)
+
+    def _on_resize(self, _event) -> None:
+        # On a timer: rebuilding from inside a layout pass would destroy what is being built.
+        self.after(30, self._resized)
+
+    def _resized(self) -> None:
+        if self._short() != self._compact:
+            self.refresh()
 
     def _poll(self) -> None:
         try:
@@ -184,7 +177,12 @@ class HandheldApp(tk.Frame):
         here = self.focused
         if here is None:
             return
-        if direction in ("up", "down") and here.move(-1 if direction == "up" else 1):
+        if here.step(direction):
+            return
+        link = self._links.get((here.key, direction)) if self._overlay is None else None
+        linked = next((i for i in self._items if i.key == link), None)
+        if linked is not None:
+            self.set_focus(linked)
             return
         self.update_idletasks()
         ax, ay, aw, ah = (here.winfo_rootx(), here.winfo_rooty(),
@@ -247,12 +245,12 @@ class HandheldApp(tk.Frame):
         # Under a dialog the ring stays in the dialog; remember the screen's own place.
         keep = self._before_overlay if self._overlay is not None else focused and focused.key
         for item in self._items:
-            if isinstance(item, RowList) and item.winfo_exists():
+            if isinstance(item, (RowList, TileGrid)) and item.winfo_exists():
                 self._indexes[item.key] = item.index
         for frame in (self.top, self.body):
             for child in frame.winfo_children():
                 child.destroy()
-        self._items = []
+        self._items, self._links, self._compact = [], {}, self._short()
         if self._overlay is None:
             self.focused = None
         self._build_top()
@@ -270,7 +268,8 @@ class HandheldApp(tk.Frame):
         """What the buttons do right now, for the control with the ring."""
         key = getattr(self.focused, "key", "")
         main = self.screen == "trip" and self._next is not None
-        a = ("Open" if isinstance(self.focused, RowList) and self.focused.on_open else
+        opens = getattr(self.focused, "on_open", None) and getattr(self.focused, "tiles", True)
+        a = ("Open" if opens else
              self._next_text if main and key == "main" else "Select")
         pairs = [("D-pad", "Move"), ("A", a)]
         if main and key != "main":
@@ -289,7 +288,7 @@ class HandheldApp(tk.Frame):
         try:
             message = action(*args)
         except Exception as exc:        # a refusal or failure must reach the user, not the console
-            message = f"That did not work: {exc}"
+            message = f"That did not work: {plain_error(exc)}"
         self.refresh()
         if message:
             self.dialog("TravelReady", message)
@@ -311,12 +310,17 @@ class HandheldApp(tk.Frame):
             self._button(self.top, text, lambda k=key: self.show(k), f"tab:{key}",
                          selected=key == here).pack(side="left", padx=(0, px(self, 6)))
         back = self.backend.trip().return_date
-        self._button(self.top, f"Back on {_day(back)}" if back else "Set return date",
-                     self.pick_return_date, "date").pack(side="right")
+        text = "Set return date"
+        if back:
+            days = (back - date.today()).days
+            left = "today" if days == 0 else f"{days} day{'' if days == 1 else 's'}"
+            text = f"Back {_day(back)}, {left}" if days >= 0 else f"Back {_day(back)}"
+        self._button(self.top, text, self.pick_return_date, "date").pack(side="right")
 
     def _build_trip(self):
         trip = self.backend.trip()
         games = sorted(trip.games, key=lambda g: (g.status, g.name.casefold()))
+        compact = self._compact
         many = "" if trip.count == 1 else "s"
         hint = ""
         if trip.next_step == "scan":
@@ -328,7 +332,7 @@ class HandheldApp(tk.Frame):
             if first:
                 command = lambda: self.show("game", first.id)
         elif trip.next_step == "prepare":
-            text = f"Prepare {trip.count} game{many}"
+            text = "Get ready"
             command = lambda: self._run(self.backend.prepare)
         elif trip.next_step == "rehearse":
             text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, None)
@@ -336,16 +340,55 @@ class HandheldApp(tk.Frame):
             text = f"Ready until {_day(trip.ready_until)}" if trip.ready_until else "Ready"
             command = None          # nothing to do, so nothing that looks like a button
         self._next, self._next_text = command, hint or text
+
+        card = make_card(self.body, pad=px(self, 8 if compact else 14))
+        card.configure(highlightcolor=THEME.border)
+        card.pack(fill="x")
+        card.columnconfigure(0, weight=1)
+        many_all = "" if len(games) == 1 else "s"
+        headline = f"{ready_count(games)} of {len(games)} game{many_all} ready"
+        label(card, headline if games else "No games yet", font=TITLE).grid(
+            row=0, column=0, sticky="w")
+        self._ready_bar(card, ready_count(games) / max(1, len(games))).grid(
+            row=1, column=0, sticky="ew", pady=px(self, 2 if compact else 6))
+        wrapped(card, trip_line(trip), fg=THEME.text_secondary).grid(row=2, column=0, sticky="ew")
         if command:
-            main = self._button(self.body, text, command, "main", primary=True, height=64)
-        else:
-            main = label(self.body, text, font=TITLE, fg=THEME.success, anchor="center",
-                         pady=px(self, 10))
-        main.pack(fill="x")
-        label(self.body, summary(games), fg=THEME.text_secondary).pack(
-            fill="x", pady=px(self, 6))
-        listed = self._game_list(games, "trip")
-        return main if command else listed
+            main = self._button(card, text, command, "main", primary=True,
+                                height=46 if compact else 64)
+            main.configure(width=max(main.winfo_reqwidth(), px(self, 220)))
+        else:           # nothing to do, so nothing that looks like a button
+            main = label(card, text, font=TITLE, fg=THEME.success)
+        main.grid(row=0, column=1, rowspan=3, padx=(px(self, 16), 0))
+
+        row = tk.Frame(self.body, bg=THEME.bg_root)
+        row.pack(fill="x", pady=px(self, 6 if compact else 10))
+        for column, step in enumerate(steps(trip)):
+            mark, colour = _STEP[step.state]
+            box = make_card(row, pad=px(self, 4 if compact else 8))
+            box.configure(highlightcolor=THEME.border)
+            box.grid(row=0, column=column, sticky="nsew", padx=(px(self, 8) if column else 0, 0))
+            row.columnconfigure(column, weight=1, uniform="step")
+            wrapped(box, f"{mark}  {step.title}", font=BOLD, fg=colour).pack(fill="x")
+            wrapped(box, step.detail, fg=THEME.text_secondary).pack(fill="x")
+
+        grid = self._game_grid(games, "trip")
+        if command:
+            for above in ("tab:trip", "tab:games", "tab:settings", "date"):
+                self._links[above, "down"] = "main"
+            self._links.update({("main", "down"): "trip", ("trip", "up"): "main"})
+        return main if command else grid
+
+    def _ready_bar(self, parent: tk.Misc, fraction: float) -> tk.Canvas:
+        bar = tk.Canvas(parent, height=px(self, 8), width=1, bg=THEME.bg_surface_alt,
+                        highlightthickness=0, takefocus=0)
+
+        def draw(event) -> None:
+            bar.delete("all")
+            bar.create_rectangle(0, 0, round(event.width * fraction), event.height,
+                                 fill=THEME.success, width=0)
+
+        bar.bind("<Configure>", draw)
+        return bar
 
     def menu(self, title: str, where: str, game_id: Optional[str] = None) -> None:
         actions = list(self.backend.actions(where, game_id))
@@ -356,19 +399,28 @@ class HandheldApp(tk.Frame):
         games = sorted(self.backend.library(), key=lambda g: g.name.casefold())
         head = tk.Frame(self.body, bg=THEME.bg_root)
         head.pack(fill="x", pady=(0, px(self, 6)))
-        label(head, f"{len(games)} games", fg=THEME.text_secondary).pack(side="left")
         self._button(head, "Add or manage", lambda: self.menu("Games", "games"),
                      "manage").pack(side="right")
-        self._button(head, "Scan for games", lambda: self._run(self.backend.scan),
-                     "scan").pack(side="right", padx=px(self, 6))
-        return self._game_list(games, "games")
+        scan = self._button(head, "Scan for games", lambda: self._run(self.backend.scan), "scan")
+        scan.pack(side="right", padx=px(self, 6))
+        count = f"{len(games)} game{'' if len(games) == 1 else 's'}"
+        shown = wrapped(head, count, fg=THEME.text_secondary)
+        shown.pack(side="left", fill="x", expand=True)
+        grid = self._game_grid(games, "games")
 
-    def _game_list(self, games: Sequence[Game], key: str) -> RowList:
-        widget = self._list(
-            self.body, game_rows(games), key, columns=(0.0, 0.44, 0.58),
-            on_open=lambda i: self.show("game", games[i].id),
-            empty="No games yet. Press Scan for games.",
-        )
+        def name() -> None:             # a tile cuts a long name; here it is whole
+            shown.configure(text=f"{count}   \u00b7   {games[grid.index].name}")
+
+        if games:
+            grid.on_select = name
+            name()
+        return grid if games else scan
+
+    def _game_grid(self, games: Sequence[Game], key: str) -> TileGrid:
+        widget = TileGrid(self.body, [game_tile(g) for g in games], key=key, art=self.art,
+                          index=self._indexes.get(key, 0),
+                          on_open=lambda i: self.show("game", games[i].id))
+        self._items.append(widget)
         widget.pack(fill="both", expand=True)
         return widget
 
@@ -395,34 +447,43 @@ class HandheldApp(tk.Frame):
             self.screen = "games"
             return self._build_games()
         game, settings = page.game, page.settings
-        head = tk.Frame(self.body, bg=THEME.bg_root)
-        head.pack(fill="x", pady=(0, px(self, 8)))
-        label(head, game.name, font=TITLE).pack(side="left")
-        label(head, game.store, fg=THEME.text_secondary).pack(side="left", padx=px(self, 12))
-        more = self._button(head, "More", lambda: self.menu(game.name, "game", game.id), "more")
-        more.pack(side="right")
-
-        cards = tk.Frame(self.body, bg=THEME.bg_root)
-        cards.pack(fill="both", expand=True)
-        cards.rowconfigure(0, weight=1)
-        cards.columnconfigure(0, weight=2, uniform="card")
-        cards.columnconfigure(1, weight=3, uniform="card")
-
-        offline = self._card(cards, "Offline")
-        offline.grid(row=0, column=0, sticky="nsew", padx=(0, px(self, 6)))
-        fg, bg = _pill(game)
-        wrapped(offline, game.badge, fg=fg, bg=bg, font=BOLD, padx=px(self, 8),
-                pady=px(self, 4)).pack(fill="x")
-        wrapped(offline, game.explanation or game.reason).pack(fill="x", pady=px(self, 10))
+        compact = self._compact
+        words, icon, tint = tile_status(game)
+        line = "  \u00b7  ".join(filter(None, (game.store, page.size, words[0])))
         if game.to_prepare:             # a rehearsal of it could only say nothing was done
             text, command = "Prepare this game", lambda: self._run(self.backend.prepare, game.id)
         else:
             text, command = "Rehearse offline", lambda: self._run(self.backend.rehearse, game.id)
-        rehearse = self._button(offline, text, command, "rehearse")
-        rehearse.pack(fill="x", side="bottom")
 
-        card = self._card(cards, "Settings")
-        card.grid(row=0, column=1, sticky="nsew", padx=(px(self, 6), 0))
+        if not compact:
+            height = self.winfo_height()
+            tall = (min(max(height // 5, px(self, 90)), px(self, 170)) if height > 1
+                    else px(self, 140))
+            Banner(self.body, game.name, f"{icon}  {line}", game.appid, self.art, tall).pack(
+                fill="x")
+        head = tk.Frame(self.body, bg=THEME.bg_root)
+        head.pack(fill="x", pady=px(self, 2 if compact else 6))
+        play = self._button(head, "\u25b6  Play", lambda: self._run(self.backend.play, game.id),
+                            "play", primary=True)
+        rehearse = self._button(head, text, command, "rehearse")
+        more = self._button(head, "More", lambda: self.menu(game.name, "game", game.id), "more")
+        why = game.explanation or game.reason
+        if compact:
+            more.pack(side="right")
+            rehearse.pack(side="right", padx=px(self, 6))
+            play.pack(side="right")
+            wrapped(head, f"{game.name}\n{icon}  {line}", font=BOLD).pack(
+                side="left", fill="x", expand=True)
+        else:
+            play.pack(side="left")
+            rehearse.pack(side="left", padx=px(self, 6))
+            more.pack(side="right")
+            wrapped(head, why, fg=_TINT[tint]).pack(side="left", fill="x", expand=True,
+                                                    padx=px(self, 8))
+
+        card = make_card(self.body, pad=px(self, 4 if compact else 10))
+        card.configure(highlightcolor=THEME.border)
+        card.pack(fill="both", expand=True)
         self._presets(card, settings.preset,
                       lambda k: self._run(self.backend.select_preset, game.id, k))
         actions = tk.Frame(card, bg=THEME.bg_surface)
@@ -446,7 +507,8 @@ class HandheldApp(tk.Frame):
         if apply and settings.safety:
             wrapped(card, settings.safety, fg=THEME.text_secondary).pack(side="bottom", fill="x")
         notes = [text for text in (settings.advice, settings.source) if text]
-        shown = [wrapped(card, text, fg=THEME.text_secondary) for text in notes]
+        shown = [] if compact else [wrapped(card, text, fg=THEME.text_secondary)
+                                    for text in notes]
         for note in shown:
             note.pack(side="bottom", fill="x", pady=px(self, 2))
         status = None
@@ -457,15 +519,21 @@ class HandheldApp(tk.Frame):
             wrapped(card, settings.blocked_reason, fg=THEME.warning, font=BOLD).pack(
                 fill="x", pady=(px(self, 8), 0))
         table = self._settings_table(card, settings, blocked)
-        if (notes or status) and table.winfo_height() < 3 * table.row_h:  # rows come first
+        cramped = (notes or status) and table.winfo_height() < 3 * table.row_h  # rows come first
+        if cramped:
             for note in shown:
                 note.pack_forget()
             self.update_idletasks()
             if status and table.winfo_height() < 3 * table.row_h:
                 status.pack_forget()
                 notes.insert(0, settings.status)
-            self._button(head, "Notes", lambda: self.dialog("Notes", "\n\n".join(notes)),
-                         "notes").pack(side="right", padx=px(self, 6))
+        if compact and why:
+            notes.insert(0, why)
+        if (cramped or compact) and notes:
+            button = self._button(head, "Notes",
+                                  lambda: self.dialog("Notes", "\n\n".join(notes)), "notes")
+            # Before the words between the buttons, which take what is left.
+            button.pack(side="right", padx=px(self, 6), before=head.pack_slaves()[-1])
             self.update_idletasks()
             if table.overflows and table not in self._items:
                 table.configure(takefocus=1)
@@ -489,7 +557,9 @@ class HandheldApp(tk.Frame):
             text = THEME.text_primary if will else muted
             mark = (("Will change", THEME.accent, THEME.info_bg) if will else
                     ("No change", muted, None) if not r.changed else
-                    ("Set in the game's menu", THEME.warning, None))
+                    # A value read from the file proves the game has the setting.
+                    ("Set in the game's menu" if r.current is not None else
+                     "Set in the game's menu, if it has it", THEME.warning, None))
             cells = (
                 (r.name, text, None),
                 (r.current if r.current is not None else "\u2014", muted, None),

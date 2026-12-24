@@ -44,9 +44,11 @@ class DemoBackend:
             round_no = i // len(_SAMPLES)
             fresh = reason == "not prepared yet"
             self.games.append(Game(f"g{i}", f"{name} {round_no + 1}" if round_no else name,
-                                   store, status, reason, explanation,
-                                   auto=fresh, to_prepare=fresh))
+                                   store, status, reason, explanation, auto=fresh,
+                                   to_prepare=fresh, appid=str(i + 1) if store == "Steam" else ""))
         self.calls = []
+        self.steam = ""             # a folder laid out like Steam's picture cache
+        self.minutes = None
         self.return_date = date(2027, 1, 14)
         self.presets = {}
         self.default_preset = "balanced"
@@ -62,7 +64,17 @@ class DemoBackend:
             step = "rehearse"
         else:
             step = "ready"
-        return Trip(self.return_date, tuple(self.games), step, waiting, date(2027, 1, 19))
+        if not self.games:
+            step = "scan"
+        return Trip(self.return_date, tuple(self.games), step, waiting, date(2027, 1, 19),
+                    self.minutes)
+
+    def play(self, game_id):
+        self._record("play", game_id)
+        return "Example data: no game was started."
+
+    def steam_root(self):
+        return self.steam
 
     def library(self):
         return tuple(self.games)
@@ -88,7 +100,7 @@ class DemoBackend:
         else:
             settings = GameSettings(preset, rows, "Estimate, not tested on this game",
                                     can_apply=not applied, can_undo=applied)
-        return GamePage(game, settings)
+        return GamePage(game, settings, "61 GB" if game.store == "Steam" else "")
 
     def app_settings(self) -> AppSettings:
         return AppSettings(

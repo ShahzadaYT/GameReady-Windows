@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence
 
 from .. import (__version__, appstate, classification, device as device_mod,
-                discovery, doctor, environment, launch_tester as lt, launchers, offline,
+                discovery, doctor, environment, history, launch_tester as lt, launchers, offline,
                 prepare_run, tasks)
 from ..apppaths import data_dir, data_file
 from ..library import (LIBRARY_FILE, SCAN_FOLDERS_FILE, VERIFY_AUTO, GameEntry, export_games,
@@ -25,7 +25,7 @@ from ..library import (LIBRARY_FILE, SCAN_FOLDERS_FILE, VERIFY_AUTO, GameEntry, 
                        save_library)
 from ..optimiser import catalog, transaction as tx
 from ..preferences import Preferences, set_device_override
-from ..textnorm import atomic_write
+from ..textnorm import atomic_write, plain_error
 from .model import (AppSettings, Backup, Game, GamePage, GameSettings, Setting, Source, Status,
                     Trip)
 
@@ -67,6 +67,7 @@ class EngineBackend:
         self.cancel_event = threading.Event()
         self._previews: Dict[tuple, object] = {}     # (id, preset, source) -> (Preview, undo)
         self._looking: set = set()
+        self._sizes: Dict[str, str] = {}             # id -> "61 GB", or "" if not known
         self._unreached: set = set()                 # previews made without the network
         self._device = "Looking…"
         self._launchers: Dict[str, Optional[bool]] = {}
@@ -130,7 +131,7 @@ class EngineBackend:
         def failed(task) -> None:
             self.app.hide_progress()
             self._try_save()
-            reason = getattr(task.error, "strerror", None) or str(task.error)
+            reason = plain_error(task.error)
             if not isinstance(task.error, (OSError, tx.TransactionError)):
                 reason = "The details are in error.log in the data folder."
                 self.app.failed(task.error)
@@ -219,7 +220,8 @@ class EngineBackend:
                     _store(inst.entry.launcher if inst else ""),
                     Status(offline.STATUSES.index(status.status)), status.short, status.reason,
                     prepare_run.handled(identity, status),
-                    status.launch_again and status.status != offline.WONT_WORK)
+                    status.launch_again and status.status != offline.WONT_WORK,
+                    catalog.steam_appid(inst.entry) if inst else "")
 
     def _causes(self) -> Dict[str, str]:
         run = prepare_run.load_run()
@@ -246,7 +248,25 @@ class EngineBackend:
         else:
             count = sum(1 for g in games if g.status <= Status.EXPIRES)
             step = "blocked" if count else "ready"
-        return Trip(trip.return_date, games, step, count, ready_until)
+        minutes = None
+        if step == "prepare":
+            minutes = _minutes([
+                i.best_installation().entry.name for i, s in zip(identities, statuses)
+                if s.launch_again and not causes.get(i.key, "").startswith(UNCLOSABLE)])
+        return Trip(trip.return_date, games, step, count, ready_until, minutes)
+
+    def steam_root(self) -> str:
+        """Where Steam is, for its cover pictures. Called from the picture thread."""
+        return discovery._steam_install_path()
+
+    def play(self, game_id: str) -> str:
+        """Start the game for the player: nothing is watched, closed or recorded."""
+        if self.busy:
+            return "Something else is still running."
+        entry = self._entry(game_id)
+        problem = lt.start_for_player(entry)
+        return problem or (f"Starting {entry.name}. It can take a moment. "
+                           "TravelReady does not record or close this start.")
 
     def library(self):
         trip, causes = offline.Trip.load(), self._causes()
@@ -285,9 +305,11 @@ class EngineBackend:
             cached = None
         if cached is None:
             self._look_up(game_id, entry, key)
-            return GamePage(game, GameSettings(key[1], loading=True))
+            return GamePage(game, GameSettings(key[1], loading=True), self._sizes.get(game_id, ""))
+        size = self._sizes.get(game_id, "")
         if isinstance(cached, str):
-            return GamePage(game, GameSettings(key[1], blocked_reason=cached, can_apply=False))
+            return GamePage(game, GameSettings(key[1], blocked_reason=cached, can_apply=False),
+                            size)
         preview, can_undo = cached
         rows = tuple(
             Setting(pretty(r.setting), pretty(r.current) if r.current is not None else None,
@@ -305,7 +327,7 @@ class EngineBackend:
         return GamePage(game, GameSettings(
             key[1], rows, preview.source, "" if already else preview.reason,
             " ".join(preview.notes), preview.can_apply, can_undo, status=status,
-            safety=safety, undo_warning=undo_warning))
+            safety=safety, undo_warning=undo_warning), size)
 
     def _look_up(self, game_id: str, entry: GameEntry, key: tuple) -> None:
         if key in self._looking:
@@ -313,11 +335,12 @@ class EngineBackend:
         self._looking.add(key)
 
         def work() -> None:
+            self._sizes[game_id] = size_on_disk(entry)
             try:
                 preview = catalog.preview(entry, key[1], reports=None if key[2] else [])
                 result = (preview, _can_undo(preview.file_path))
             except Exception as exc:        # shown on the page, not lost on a thread
-                result = f"The settings could not be worked out: {exc}"
+                result = f"The settings could not be worked out: {plain_error(exc)}"
             self.post(lambda: arrived(result))
 
         def arrived(result) -> None:
@@ -400,7 +423,7 @@ class EngineBackend:
         def done(_result) -> None:
             self._previews.clear()
             self.app.refresh()
-            self.app.dialog("Restored", backup.original_path)
+            self.app.dialog("Restored", f"{backup.game_name}: the settings file was put back.")
 
         return self._task("Restoring", work, done)
 
@@ -430,7 +453,7 @@ class EngineBackend:
                     else:
                         lines.append((entry.name, preview.reason))
                 except Exception as exc:    # one game must not end the rest
-                    lines.append((entry.name, str(exc)))
+                    lines.append((entry.name, plain_error(exc)))
             return changed, lines
 
         def done(result) -> None:
@@ -724,7 +747,7 @@ class EngineBackend:
             try:
                 imported, message = import_games(Path(path))
             except (ValueError, OSError) as exc:
-                self.app.dialog("Import failed", str(exc))
+                self.app.dialog("Import failed", plain_error(exc))
                 return
             merged, added, updated = merge_library_updates(self.state.entries, imported)
             self._changed(merged)
@@ -851,6 +874,44 @@ class EngineBackend:
                 ("Remove from the library", lambda: self._forget(identity)),
                 ("Open the ROG Ally Life guide in the browser",
                  lambda: webbrowser.open(_guide_url(identity.canonical_title))))
+
+def size_on_disk(entry: GameEntry) -> str:
+    """What Steam's manifest says the game takes, as "61 GB"; ``''`` if not known."""
+    appid = catalog.steam_appid(entry)
+    if entry.launcher != "steam" or not appid or not entry.install_dir:
+        return ""
+    steamapps = Path(entry.install_dir).parent.parent      # steamapps/common/<game>
+    try:
+        with open(steamapps / f"appmanifest_{appid}.acf", encoding="utf-8",
+                  errors="ignore") as manifest:
+            found = re.search(r'"SizeOnDisk"\s+"(\d{1,15})"', manifest.read(200_000))
+    except OSError:
+        return ""
+    size = int(found[1]) if found else 0
+    if size >= 1024 ** 3:
+        return f"{round(size / 1024 ** 3)} GB"
+    return f"{max(1, round(size / 1024 ** 2))} MB" if size else ""
+
+
+def _minutes(names: Sequence[str]) -> Optional[int]:
+    """About how long starting these takes, from how long starts took before.
+
+    A game with no history counts as the middle one; with none at all, ``None``.
+    """
+    took: Dict[str, float] = {}
+    for record in history.load_history(data_file("history.json")):
+        try:
+            seconds = (datetime.fromisoformat(record["finished_at"])
+                       - datetime.fromisoformat(record["started_at"])).total_seconds()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if record.get("status") != lt.STATUS_STOPPED and 0 < seconds < 3600:
+            took[str(record.get("name"))] = seconds         # the newest wins
+    if not took or not names:
+        return None
+    usual = sorted(took.values())[len(took) // 2]
+    return max(1, round(sum(took.get(name, usual) for name in names) / 60))
+
 
 def _guide_url(game_name: str) -> str:
     """The ROG Ally Life search for this game. Only ever opened in the browser."""
