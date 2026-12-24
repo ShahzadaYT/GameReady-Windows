@@ -89,10 +89,24 @@ game reached its menu.
 
 ![A game's page: offline status on the left, suggested settings on the right](docs/images/game.png)
 
-Pick a preset and TravelReady suggests settings for your device. For now they
-are advice to set in the game's own menu: TravelReady **cannot change any
-game's settings by itself yet**. Most values are estimates and are labelled as
-such. It does not change your device's power mode.
+Pick a preset and TravelReady suggests settings for your device. Most values
+are estimates and are labelled as such. Most of them you set in the game's own
+menu. It does not change your device's power mode.
+
+For two Steam games it can also change a few on/off switches in the settings
+file itself:
+
+| Game | Switches |
+|---|---|
+| ACE COMBAT 7 | VSync, bloom, motion blur, screen space reflections |
+| Stronghold Crusader 2 | VSync, depth of field |
+
+The page shows each setting as it is now and as it would be. **Apply** backs up
+the file first, **Undo** puts it back, and both are refused while the game is
+running. Nothing is applied on a device TravelReady does not recognise; you can
+say which handheld you have under **Settings > Trip tools and diagnostics >
+Choose this device**. Whether each game keeps a changed value after it has been
+played has not been tested yet.
 
 ## Safety and anti-cheat
 

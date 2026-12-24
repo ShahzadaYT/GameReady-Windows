@@ -430,23 +430,40 @@ class HandheldApp(tk.Frame):
         blocked = bool(settings.blocked_reason)
         apply = settings.writes_something
         if apply:
-            self._button(actions, "Apply", lambda: self._run(self.backend.apply, game.id), "apply",
+            changes = sum(r.applicable and r.changed for r in settings.rows)
+            self._button(actions, f"Apply {changes} change{'' if changes == 1 else 's'}",
+                         lambda: self._run(self.backend.apply, game.id), "apply",
                          primary=True).pack(side="left", fill="x", expand=True)
         if settings.can_undo:
-            self._button(actions, "Undo", lambda: self._run(self.backend.undo, game.id),
+            def undo() -> None:
+                self._run(self.backend.undo, game.id)
+
+            ask = (lambda: self.dialog("Undo?", settings.undo_warning,
+                                       (("Cancel", None), ("Undo", undo))))
+            self._button(actions, "Undo", ask if settings.undo_warning else undo,
                          "undo").pack(side="left", fill="x", expand=not apply,
                                       padx=(px(self, 6), 0))
+        if apply and settings.safety:
+            wrapped(card, settings.safety, fg=THEME.text_secondary).pack(side="bottom", fill="x")
         notes = [text for text in (settings.advice, settings.source) if text]
         shown = [wrapped(card, text, fg=THEME.text_secondary) for text in notes]
         for note in shown:
             note.pack(side="bottom", fill="x", pady=px(self, 2))
+        status = None
+        if settings.status:
+            status = wrapped(card, settings.status, font=BOLD)
+            status.pack(fill="x", pady=(px(self, 8), 0))
         if blocked:
             wrapped(card, settings.blocked_reason, fg=THEME.warning, font=BOLD).pack(
                 fill="x", pady=(px(self, 8), 0))
         table = self._settings_table(card, settings, blocked)
-        if notes and table.winfo_height() < 3 * table.row_h:     # short screen: rows come first
+        if (notes or status) and table.winfo_height() < 3 * table.row_h:  # rows come first
             for note in shown:
                 note.pack_forget()
+            self.update_idletasks()
+            if status and table.winfo_height() < 3 * table.row_h:
+                status.pack_forget()
+                notes.insert(0, settings.status)
             self._button(head, "Notes", lambda: self.dialog("Notes", "\n\n".join(notes)),
                          "notes").pack(side="right", padx=px(self, 6))
             self.update_idletasks()
@@ -459,22 +476,25 @@ class HandheldApp(tk.Frame):
         muted = THEME.text_secondary
         known = any(r.current is not None for r in settings.rows)
         # Nothing read from the game: no column of dashes, more room for the rest.
-        keep = (0, 1, 2, 3, 4) if known else (0, 3, 4)
-        columns = (0.0, 0.34, 0.50, 0.56, 0.74) if known else (0.0, 0.42, 0.68)
-        titles = ("Setting", "Current", "", "New", "")
+        keep = (0, 1, 2, 3) if known else (0, 2, 3)
+        columns = (0.0, 0.34, 0.50, 0.66) if known else (0.0, 0.42, 0.66)
+        titles = ("Setting", "Now", "New", "")
         header = RowList(card, [tuple((titles[i], muted, None) for i in keep)],
                          columns=columns, key="table-head", height=28)
         header.configure(takefocus=0, height=header.row_h + 2 * RING)
         header.pack(fill="x", pady=(px(self, 8), 0))
         rows = []
         for r in settings.rows:
-            menu = blocked or not r.applicable
+            will = r.applicable and r.changed and not blocked
+            text = THEME.text_primary if will else muted
+            mark = (("Will change", THEME.accent, THEME.info_bg) if will else
+                    ("No change", muted, None) if not r.changed else
+                    ("Set in the game's menu", THEME.warning, None))
             cells = (
-                (r.name, THEME.text_primary, None),
+                (r.name, text, None),
                 (r.current if r.current is not None else "\u2014", muted, None),
-                ("\u2192" if r.changed else "", muted, None),
-                (r.new, THEME.text_primary, None),
-                ("In game menu" if menu else "", THEME.warning, None),
+                (r.new, text, None),
+                mark,
             )
             rows.append(tuple(cells[i] for i in keep))
         table = RowList(card, rows, columns=columns, key="table", height=28,

@@ -121,8 +121,8 @@ def test_a_list_never_shows_part_of_a_row():
 
 # -- Optimise ------------------------------------------------------------------
 
-def test_no_shipped_game_file_can_be_written_yet():
-    assert catalog.can_write_any() is False
+def test_the_shipped_game_files_can_be_written():
+    assert catalog.can_write_any() is True
 
 
 def test_a_game_file_with_keys_can_be_written(tmp_path):

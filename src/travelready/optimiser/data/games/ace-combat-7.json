@@ -5,6 +5,11 @@
   "config": {
     "path": "%LOCALAPPDATA%\\BANDAI NAMCO Entertainment\\ACE COMBAT 7\\Config\\GameUserSettings.ini",
     "format": "ini",
-    "keys": {}
+    "keys": {
+      "vsync": {"key": "VSyncOn", "section": "WindowsGraphicsOptions", "values": {"on": "True", "off": "False"}},
+      "bloom": {"key": "BloomOn", "section": "WindowsGraphicsOptions", "values": {"on": "True", "off": "False"}},
+      "motion_blur": {"key": "MotionBlurOn", "section": "WindowsGraphicsOptions", "values": {"on": "True", "off": "False"}},
+      "screen_space_reflections": {"key": "ScreenSpaceReflection", "section": "WindowsGraphicsOptions", "values": {"on": "True", "off": "False"}}
+    }
   }
 }
