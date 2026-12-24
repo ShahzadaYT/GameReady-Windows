@@ -170,9 +170,20 @@ asserts this on the syntax tree.
 preset in the game's own file tested on this chip class, a Deck Verified report
 from the same or a slower chip, then an estimate, labelled as one. Only keys
 listed in the game's file under `optimiser/data/games/` can be written, and only
-through `transaction.py`. No shipped file lists a key yet, so today every preset
-is advice to set in the game's menu. `travelready catalog check` validates the
-files.
+through `transaction.py`. Two shipped files list keys (ACE COMBAT 7 and
+Stronghold Crusader 2), and only on/off switches: what the numbers in those
+files mean is not known, so quality levels and the frame cap stay advice for the
+game's menu. Adding a proven key is a change to the game's file only, if its
+setting name already exists in `optimiser/vocab.py`. `travelready catalog check`
+validates the files.
+
+A game file's path starts with `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`
+or `%DOCUMENTS%`. Documents is asked of Windows (it may be redirected to
+OneDrive); if Windows gives no answer, the file counts as not found. A link
+below any of these roots is not followed.
+
+The transaction log records what each apply wrote and the file's hash, which is
+how the game page tells that a game has since rewritten its file.
 
 `tests/test_readonly.py` proves that looking at a game's settings writes
 nothing, by byte-level snapshot and by a guard that fails any write-mode

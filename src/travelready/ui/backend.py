@@ -35,7 +35,13 @@ ALREADY_SET = "Already set this way."
 UNCLOSABLE = prepare_run.UNCLOSABLE
 
 
+#: How the settings files spell a switch, and names that need their own capitals.
+_WORDS = {"true": "On", "false": "Off", "vsync": "VSync"}
+
+
 def pretty(value: str) -> str:
+    if str(value).lower() in _WORDS:
+        return _WORDS[str(value).lower()]
     text = str(value).replace("_", " ")
     return text[:1].upper() + text[1:]
 
@@ -274,6 +280,9 @@ class EngineBackend:
         entry = inst.entry
         key = self._settings_key(entry)
         cached = self._previews.get(key)
+        if isinstance(cached, tuple) and cached[0].file_hash != _hash(cached[0].file_path):
+            del self._previews[key]             # the game changed its file
+            cached = None
         if cached is None:
             self._look_up(game_id, entry, key)
             return GamePage(game, GameSettings(key[1], loading=True))
@@ -285,12 +294,18 @@ class EngineBackend:
                     pretty(r.proposed), r.applicable,
                     r.changed if r.applicable
                     else str(r.current or "").lower() != r.proposed.lower())
-            for r in preview.rows)
+            # What will change comes first, so it is on screen without scrolling.
+            for r in sorted(preview.rows, key=lambda r: (not r.changed, not r.applicable)))
         already = preview.reason == ALREADY_SET
-        notes = list(preview.notes) + ([preview.reason] if already else [])
+        status, undo_warning = _written(preview.file_path)
+        if already:
+            status = " ".join(filter(None, (status, "Nothing to change: already set this way.")))
+        safety = ("No anti-cheat found. The file is backed up first."
+                  if preview.can_apply else "")
         return GamePage(game, GameSettings(
-            key[1], rows, preview.source, "" if already else preview.reason, " ".join(notes),
-            preview.can_apply, can_undo))
+            key[1], rows, preview.source, "" if already else preview.reason,
+            " ".join(preview.notes), preview.can_apply, can_undo, status=status,
+            safety=safety, undo_warning=undo_warning))
 
     def _look_up(self, game_id: str, entry: GameEntry, key: tuple) -> None:
         if key in self._looking:
@@ -866,6 +881,31 @@ def _when(stamp: str) -> str:
         return datetime.fromisoformat(stamp).astimezone().strftime("%d %b, %H:%M")
     except ValueError:
         return stamp
+
+
+def _hash(path: str) -> str:
+    """The file's hash, or ``''`` when there is no file to read."""
+    try:
+        return tx.file_hash(path) if path and os.path.isfile(path) else ""
+    except OSError:
+        return ""
+
+
+def _written(path: str):
+    """``(what to say about the last apply, what to ask before undoing it)``."""
+    last = catalog.last_write(path)
+    if last is None:
+        return "", ""
+    when = _when(last.at)
+    if not last.rewritten:
+        changes = ", ".join(f"{pretty(s)} {pretty(before)} \u2192 {pretty(after)}"
+                            for s, (_k, _s, before, after) in last.values.items())
+        return f"Written {when}: {changes}.", ""
+    lost = ", ".join(pretty(s) for s in last.lost)
+    return (f"The game has rewritten its settings file since {when}. "
+            + (f"No longer set: {lost}." if lost else "The values written are still in it."),
+            "The game has changed this file since TravelReady wrote it. Undo puts the whole "
+            "old file back, so those later changes are lost.")
 
 
 def _can_undo(path: str) -> bool:

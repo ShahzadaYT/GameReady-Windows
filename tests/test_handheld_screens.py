@@ -307,10 +307,10 @@ def test_rows_say_what_the_app_writes_and_what_the_menu_needs(ui):
     app.show("game", "g0")
     table = next(w for w in _walk(app) if getattr(w, "key", "") == "table")
     cells = [[c[0] for c in row] for row in table.rows]
-    assert cells == [["Shadows", "Ultra", "→", "Medium", ""],
-                     ["Ray tracing", "—", "→", "Off", "In game menu"],
-                     ["Textures", "High", "", "High", ""]]
-    assert app.item("apply")
+    assert cells == [["Shadows", "Ultra", "Medium", "Will change"],
+                     ["Ray tracing", "—", "Off", "Set in the game's menu"],
+                     ["Textures", "High", "High", "No change"]]
+    assert app.item("apply").text == "Apply 1 change"
 
 
 @pytest.mark.parametrize("row", [dict(applicable=False), dict(changed=False)])
@@ -328,7 +328,7 @@ def test_blocked_game_shows_the_table_under_the_reason(ui):
     app.show("game", "g1")
     table = next(w for w in _walk(app) if getattr(w, "key", "") == "table")
     assert len(table.rows) > 3
-    assert {row[-1][0] for row in table.rows} == {"In game menu"}
+    assert {row[-1][0] for row in table.rows} <= {"Set in the game's menu", "No change"}
     reason = app.backend.game_page("g1").settings.blocked_reason
     assert reason in _texts(app)
 

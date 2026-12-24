@@ -89,6 +89,9 @@ class GameSettings:
     can_apply: bool = True
     can_undo: bool = False
     loading: bool = False               # still being looked up; refresh() when it arrives
+    status: str = ""                    # what was written, or why there is nothing to do
+    safety: str = ""                    # shown beside Apply: anti-cheat and backup
+    undo_warning: str = ""              # non-empty: ask before Undo
 
     @property
     def writes_something(self) -> bool:

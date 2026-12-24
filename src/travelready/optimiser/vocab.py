@@ -202,6 +202,27 @@ _SPECS: Tuple[CanonicalSettingSpec, ...] = (
         unit=None,
         description="Volumetric fog, clouds, and lighting quality.",
     ),
+    CanonicalSettingSpec(
+        key="bloom",
+        label="Bloom",
+        value_type="boolean",
+        allowed_values=("on", "off"),
+        description="Glow around bright light.",
+    ),
+    CanonicalSettingSpec(
+        key="depth_of_field",
+        label="Depth of Field",
+        value_type="boolean",
+        allowed_values=("on", "off"),
+        description="Blur of what the camera is not focused on.",
+    ),
+    CanonicalSettingSpec(
+        key="screen_space_reflections",
+        label="Screen Space Reflections",
+        value_type="boolean",
+        allowed_values=("on", "off"),
+        description="Reflections of what is on screen.",
+    ),
 )
 
 CANONICAL_GAME_SETTINGS: Dict[str, CanonicalSettingSpec] = {
