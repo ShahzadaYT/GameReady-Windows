@@ -63,6 +63,15 @@ binary format is absent, and an extension that is merely *unrecognised* is
 refused too. There is no path by which a `.exe`, `.dll` or `.sys` becomes
 editable.
 
+### Where the file may be
+
+A game file names its path from `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`
+or `%DOCUMENTS%` (the folder Windows reports, never a guess). A link or junction
+below that root is not followed. A file outside the usual user folders
+(`AppData`, `Documents`, `Saved Games`, `My Games`) is CAUTION and never
+written, so a Documents folder redirected to a folder with another name is left
+alone.
+
 ### Unconditional blacklist on top
 
 A path is BLOCKED if it contains an anti-cheat / DRM / anti-tamper marker, or
@@ -196,6 +205,7 @@ anything opens a file in a write mode or calls `os.replace`.
 0. verify the game is `clear` of anti-cheat (above);
 1. verify the game is not running;
 2. verify a config-rewriting launcher is not running;
+   (before all of these, the file must be byte for byte the one the preview read)
 3. re-resolve the target path;
 4. verify it is the same file that was inspected (hash);
 5. re-classify the target — a stale plan cannot write somewhere new;
@@ -222,3 +232,11 @@ Keys are never created — a setting the game does not already write is one whos
 placement and semantics TravelReady cannot be sure of.
 
 If a file cannot be parsed with confidence, no edit is offered at all.
+
+## Cover pictures and Play
+
+Cover pictures are read, never written, copied or downloaded. The file is read
+into memory and closed, so Steam can replace it at any time.
+
+**Play** starts a game only when you press it, through the checks above on what
+may be opened. TravelReady does not watch, close or record that start.

@@ -194,3 +194,21 @@ def redact_paths(text: str) -> str:
             out = pat.sub("%USERNAME%", out)
 
     return out
+
+
+_PATH = re.compile(r"""(?:\b[A-Za-z]:[\\/]|\\\\)[^'"<>|*?:\n]*""")
+
+
+def plain_error(exc: BaseException) -> str:
+    """An error in words for the screen: never a full path, only a file's name."""
+    if isinstance(exc, PermissionError):
+        return "Windows did not allow that file to be opened or changed."
+    if isinstance(exc, FileNotFoundError):
+        return "A file or folder that was needed was not found."
+    if isinstance(exc, OSError) and exc.strerror:
+        return _PATH.sub(_file_name, exc.strerror)
+    return _PATH.sub(_file_name, str(exc))
+
+
+def _file_name(match: "re.Match") -> str:
+    return PureWindowsPath(match[0]).name or "that folder"

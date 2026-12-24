@@ -14,20 +14,22 @@ Only keys listed in the game's own file are ever written.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
 import time
 import urllib.error
+import uuid
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from .. import anticheat
-from ..apppaths import resource_dir
+from ..apppaths import data_file, resource_dir
 from ..library import GameEntry
-from ..textnorm import atomic_write, squash
+from ..textnorm import atomic_write, plain_error, squash
 from . import transaction as tx
 from .configio import ConfigError, load_document
 from .deckverified import (
@@ -73,8 +75,20 @@ _SCREEN_40 = (DEVICE_ROG_ALLY, DEVICE_ROG_ALLY_X, DEVICE_ROG_ALLY_Z1,
               DEVICE_STEAM_DECK) + _XBOX_ALLY
 
 FORMATS = ("ini", "json", "xml", "keyvalues")
-_PATH_ROOTS = {"%LOCALAPPDATA%": "LOCALAPPDATA", "%APPDATA%": "APPDATA",
-               "%USERPROFILE%": "USERPROFILE"}
+#: Each root a game file may start with, and what it looks like on an ordinary account.
+_PATH_ROOTS = {"%LOCALAPPDATA%": r"C:\Profile\AppData\Local",
+               "%APPDATA%": r"C:\Profile\AppData\Roaming",
+               "%USERPROFILE%": r"C:\Profile",
+               "%DOCUMENTS%": r"C:\Profile\Documents"}
+
+#: On/off settings, and our estimate for Battery and for the other two presets.
+#: Only used for a game whose file lists the setting.
+_SWITCHES = {"vsync": ("on", "on"), "motion_blur": ("off", "off"),
+             "depth_of_field": ("off", "off"), "bloom": ("off", "on"),
+             "screen_space_reflections": ("off", "on")}
+
+FILE_CHANGED = ("The settings file changed after this list was made. Look at the new "
+                "list, then apply again.")
 
 ESTIMATE = "Estimate, not tested on this game"
 _CACHE_DAYS = 7
@@ -127,6 +141,8 @@ class Preview:
     can_apply: bool = False
     reason: str = ""               # why not, when can_apply is False
     file_path: str = ""
+    file_hash: str = ""            # the file as it was read
+    real_path: str = ""
     rows: List[Row] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
 
@@ -151,7 +167,7 @@ def preset_for(entry: GameEntry, prefs) -> str:
 
 def find_game(entry: GameEntry, games_dir: Optional[Path] = None) -> Optional[dict]:
     """The game file for ``entry``: by Steam ID, else exact title. Invalid files are ignored."""
-    appid = _appid(entry)
+    appid = steam_appid(entry)
     by_title = None
     for path in sorted(Path(games_dir or GAMES_DIR).glob("*.json")):
         data, problems = _load(path)
@@ -164,17 +180,45 @@ def find_game(entry: GameEntry, games_dir: Optional[Path] = None) -> Optional[di
     return by_title
 
 
-def _appid(entry: GameEntry) -> str:
+def steam_appid(entry: GameEntry) -> str:
     match = _STEAM_ID.search(f"{entry.launch_target} {entry.notes}")
     return next(filter(None, match.groups()), "") if match else ""
 
 
+def documents_dir() -> str:
+    """Where Windows says Documents is (it may be redirected, say to OneDrive), or ``''``."""
+    try:
+        folder = ctypes.create_string_buffer(
+            uuid.UUID("FDD39AD0-238F-46AF-ADB4-6C85480369C7").bytes_le, 16)
+        found = ctypes.c_wchar_p()
+        if ctypes.windll.shell32.SHGetKnownFolderPath(folder, 0, None, ctypes.byref(found)):
+            return ""
+        try:
+            return found.value or ""
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(found)
+    except (AttributeError, OSError):       # not Windows
+        return ""
+
+
 def expand_path(path: str) -> str:
-    """``%LOCALAPPDATA%\\x`` made absolute, or ``''`` if that folder is unknown."""
-    for token, variable in _PATH_ROOTS.items():
+    """``%DOCUMENTS%\\x`` made absolute, or ``''``.
+
+    ``''`` when Windows does not say where that folder is, or when a link below
+    it leads somewhere else.
+    """
+    for token in _PATH_ROOTS:
         if path.startswith(token + "\\"):
-            base = os.environ.get(variable, "")
-            return str(Path(base, *path[len(token) + 1:].split("\\"))) if base else ""
+            base = (documents_dir() if token == "%DOCUMENTS%"
+                    else os.environ.get(token.strip("%"), ""))
+            if not base:
+                return ""
+            parts = path[len(token) + 1:].split("\\")
+            full = os.path.join(base, *parts)
+            direct = os.path.join(os.path.realpath(base), *parts)
+            if os.path.normcase(os.path.realpath(full)) != os.path.normcase(direct):
+                return ""
+            return full
     return ""
 
 
@@ -265,9 +309,7 @@ def _path_problems(path: str) -> List[str]:
     if not root:
         return [f"path must start with one of {', '.join(_PATH_ROOTS)}"]
     # Judge the path as it would be on an ordinary account.
-    sample = {"%LOCALAPPDATA%": r"C:\Profile\AppData\Local",
-              "%APPDATA%": r"C:\Profile\AppData\Roaming",
-              "%USERPROFILE%": r"C:\Profile"}[root] + path[len(root):]
+    sample = _PATH_ROOTS[root] + path[len(root):]
     verdict = classify_path(sample)
     if verdict.safety != SAFE or Path(path).suffix.lower() not in ALLOWED_CONFIG_SUFFIXES:
         return [f"path is not an editable config file: {verdict.reason}"]
@@ -481,7 +523,7 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
 
     if chip and reports is None and not presets.get(chip, {}).get(preset):
         # Another store's copy has no Steam ID of its own.
-        appid = (_appid(entry) or (game or {}).get("store_ids", {}).get("steam")
+        appid = (steam_appid(entry) or (game or {}).get("store_ids", {}).get("steam")
                  or lookup_appid(entry.name, fetcher=fetcher, online=online))
         reports = fetch_reports(appid, fetcher=fetcher, online=online)
 
@@ -509,8 +551,8 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
         result.source = f"Deck Verified report ({report.device}, {stated}), deckverified.games"
         result.source_url = report.url
     else:
-        result.notes.append("Also in the game's menu: ray tracing, film grain and "
-                            "chromatic aberration off.")
+        result.notes.append("Also in the game's menu, if it has them: ray tracing, film grain "
+                            "and chromatic aberration off.")
     if (bundled or report) and source_chip != chip:
         result.source += ". Tested on a slower chip"
     if held:
@@ -524,14 +566,22 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
             settings["resolution"] = f"{width}x{height}"
         settings["frame_rate_limit"] = fps
 
+    added = [s for s in keys if s in _SWITCHES and s not in settings]
+    for setting in added:
+        settings[setting] = _SWITCHES[setting][preset != "battery"]
+    if added and (bundled or report):
+        result.notes.append(f"TravelReady's own estimate: {', '.join(added)}.".replace("_", " "))
+
     path = expand_path(config.get("path", "")) if keys else ""
     document = None
     if path and os.path.isfile(path):
         try:
+            result.file_hash = tx.file_hash(path)
             document = load_document(path, expected_format=config["format"])
         except (ConfigError, OSError, UnicodeError) as exc:
-            result.reason = f"The settings file could not be read safely: {exc}"
+            result.reason = f"The settings file could not be read safely: {plain_error(exc)}"
     result.file_path = path
+    result.real_path = os.path.realpath(path) if path else ""
 
     for setting, value in settings.items():
         row = Row(setting, value)
@@ -544,7 +594,9 @@ def preview(entry: GameEntry, preset: str, *, device: Optional[str] = None,
                 row.current = next((name for name, v in spec["values"].items()
                                     if v.lower() == row.raw.lower()), row.raw)
                 row.file_value = spec["values"].get(value, "")
-                row.applicable = bool(row.file_value)
+                # A switch holding anything but its two spellings is not understood.
+                odd = set(spec["values"]) == {"on", "off"} and row.current not in spec["values"]
+                row.applicable = bool(row.file_value) and not odd
         result.rows.append(row)
 
     if not any(r.setting == "frame_rate_limit" and r.applicable for r in result.rows):
@@ -570,7 +622,12 @@ def _blocker(entry, result: Preview, game, keys) -> str:
     if verdict.protected:
         return f"{verdict.reason} Change these settings in the game's own menu."
     if not os.path.isfile(result.file_path):
-        return "Start the game once so it creates its settings file."
+        return "Settings file not found. Start the game once so it creates it."
+    verdict = classify_path(result.file_path)
+    if verdict.safety != SAFE:
+        return f"{verdict.reason} Change these settings in the game's menu."
+    if not os.access(result.file_path, os.W_OK):
+        return "The settings file is read-only, so nothing is changed."
     if not any(r.applicable for r in result.rows):
         return "The file has none of these settings. Change them in the game's menu."
     if not any(r.changed for r in result.rows):
@@ -586,6 +643,10 @@ def apply(entry: GameEntry, result: Preview, **transaction_options) -> tx.Transa
     """Write the preview's changed rows through :func:`transaction.apply_plan`."""
     if not result.can_apply:
         raise tx.TransactionError(result.reason)
+    path = result.file_path
+    if (not os.path.isfile(path) or tx.file_hash(path) != result.file_hash
+            or os.path.realpath(path) != result.real_path):
+        raise tx.TransactionError(FILE_CHANGED)
     plan = _plan(entry, result)
     return tx.apply_plan(entry, plan, result.file_path, plan.changes,
                          target_device=result.device, **transaction_options)
@@ -609,6 +670,43 @@ def _plan(entry: GameEntry, result: Preview) -> ChangePlan:
     ]
     return ChangePlan(entry.name, changes=changes, config_files=[result.file_path],
                       target_device=result.device)
+
+
+@dataclass
+class Written:
+    """The last apply to a file, and what has happened to the file since."""
+
+    at: str
+    values: Dict[str, List[str]]   # setting: [key, section, before, after]
+    rewritten: bool                # the file is no longer the one we left
+    lost: List[str]                # settings that no longer hold what we wrote
+
+
+def last_write(path: str, *, log_path: Optional[Path] = None) -> Optional[Written]:
+    """What :func:`apply` last wrote to ``path``; ``None`` if nothing, or since undone."""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        log = Path(log_path or data_file(tx.TRANSACTION_LOG))
+        rows = json.loads(log.read_text(encoding="utf-8"))["transactions"]
+        same = os.path.normcase(path)
+        row = next((r for r in reversed(rows) if r.get("succeeded")
+                    and os.path.normcase(r.get("file_path", "")) == same), None)
+        if not row or not row.get("written"):
+            return None
+        result = Written(row["at"], row["written"], tx.file_hash(path) != row["after_sha256"], [])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if result.rewritten:
+        try:
+            document = load_document(path)
+        except (ConfigError, OSError, UnicodeError):
+            document = None
+        result.lost = [
+            setting for setting, (key, section, _before, after) in result.values.items()
+            if document is None
+            or str(document.get(key, section or None)).lower() != after.lower()]
+    return result
 
 
 def undo(entry: GameEntry, *, games_dir: Optional[Path] = None, table=None,

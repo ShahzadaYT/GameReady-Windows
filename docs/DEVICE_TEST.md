@@ -61,7 +61,7 @@ their own "you are offline" screen.
 ## Part 3: overnight
 
 1. Connect the charger and the internet. Restart if Windows asks for it.
-2. On **Trip**, press the main button, **Prepare ... games**. Set the day you
+2. On **Trip**, press **Get ready**. Set the day you
    are back, answer the Xbox question and check the list.
 3. Choose **Start** and leave it. Do not press the power button. Allow 4 to 5
    hours for 100 games (an estimate).

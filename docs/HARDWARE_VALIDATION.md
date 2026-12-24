@@ -19,7 +19,7 @@ Nothing has been confirmed with real games or on a handheld:
 | `shell:AppsFolder\<AppID>` and Xbox package manifests | Needs installed Xbox titles |
 | Controller, touch and readability on the panel | Needs the handheld |
 | An overnight run with sleep and power events | Needs the hardware |
-| Applying settings to a real game's file | No shipped game file lists a key yet |
+| A game keeping the values TravelReady wrote | Needs the real game to be played; tested only on copies of its file |
 
 The steps for a person with a handheld are in [DEVICE_TEST.md](DEVICE_TEST.md).
 `pytest -m hardware` collects the checks that only a real machine can run.

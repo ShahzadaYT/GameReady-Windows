@@ -528,6 +528,9 @@ class TransactionRecord:
     game_name: str
     file_path: str
     applied: List[str] = field(default_factory=list)
+    #: setting: [key, section, before, after], and the file's hash afterwards
+    written: Dict[str, List[str]] = field(default_factory=dict)
+    after_sha256: str = ""
     backup: Optional[dict] = None
     diff: str = ""
     succeeded: bool = False
@@ -699,6 +702,11 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     for change in selected:
         change.applied = True
     record.applied = [c.key for c in selected]
+    record.written = {
+        c.key: [c.config_key or c.key, c.section,
+                str(c.current.value if c.current else ""), c.recommended]
+        for c in selected}
+    record.after_sha256 = hashlib.sha256(new_bytes).hexdigest()
     record.succeeded = True
     record_transaction(record, log_path)
     return record
