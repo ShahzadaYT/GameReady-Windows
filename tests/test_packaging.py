@@ -56,7 +56,7 @@ DEV_PATH = re.compile(r"[A-Za-z]:\\Users\\(?!%USERNAME%)[A-Za-z0-9._-]+", re.I)
 
 
 def test_no_module_hardcodes_a_user_profile_path():
-    r"""The EXE must not need C:\Users\SHAHZ\GameReady-Windows to exist."""
+    r"""The EXE must not need C:\Users\PLAYER\GameReady-Windows to exist."""
     offenders = []
     for path in python_files():
         for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):

@@ -24,7 +24,7 @@ install: right-click the zip, choose **Extract All**, then open
 `TravelReady.exe` in the extracted folder. Keep the `_internal` folder next to
 it.
 
-> **0.6.0 is new.** It has not been tested on a handheld or with real games
+> **0.6.1 is new.** It has not been tested on a handheld or with real games
 > yet. If you try it, please
 > [tell us how it went](https://github.com/ShahzadaYT/GameReady-Windows/issues).
 

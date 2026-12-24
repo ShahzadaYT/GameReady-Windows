@@ -593,7 +593,7 @@ def cmd_settings_restore(args) -> int:
 
 
 def cmd_device(args) -> int:
-    """Which device this is, and how GameReady decided."""
+    """Which device this is, and how TravelReady decided."""
     if args.set and args.auto:
         print("Choose one of --set or --auto.", file=sys.stderr)
         return 2
@@ -650,7 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--launcher", choices=LAUNCHERS)
         p.add_argument("--name", help="substring match on the game name")
 
-    p = sub.add_parser("device", help="which device this is, and how GameReady decided")
+    p = sub.add_parser("device", help="which device this is, and how TravelReady decided")
     p.add_argument("--set", metavar="CLASS",
                    help=f"choose the device yourself ({', '.join(KNOWN_DEVICES)})")
     p.add_argument("--auto", action="store_true", help="return to automatic detection")

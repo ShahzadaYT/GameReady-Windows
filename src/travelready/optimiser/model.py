@@ -112,7 +112,7 @@ def device_name(device: str) -> str:
 
 
 #: The device this project was first built around. It is **not** the device
-#: GameReady runs on: that is detected (see :mod:`travelready.device`) and
+#: TravelReady runs on: that is detected (see :mod:`travelready.device`) and
 #: decisions use the detected or user-confirmed class. This constant survives
 #: only as the default for a blank profile template.
 TARGET_DEVICE = DEVICE_ROG_ALLY_X

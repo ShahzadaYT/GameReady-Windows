@@ -199,8 +199,8 @@ def test_the_doctor_never_repairs_anything_external():
 def test_redaction_removes_the_windows_account_name():
     from travelready.textnorm import redact_paths
 
-    out = redact_paths(r"C:\Users\SHAHZ\AppData\Local\TravelReady\games.json")
-    assert "SHAHZ" not in out
+    out = redact_paths(r"C:\Users\PLAYER\AppData\Local\TravelReady\games.json")
+    assert "PLAYER" not in out
     assert out == r"C:\Users\%USERNAME%\AppData\Local\TravelReady\games.json"
 
 
@@ -214,7 +214,7 @@ def test_redaction_handles_several_paths_in_one_line():
 def test_redaction_is_case_insensitive_about_the_users_folder():
     from travelready.textnorm import redact_paths
 
-    assert "SHAHZ" not in redact_paths(r"c:\users\SHAHZ\thing")
+    assert "PLAYER" not in redact_paths(r"c:\users\PLAYER\thing")
 
 
 def test_redaction_leaves_ordinary_text_alone():

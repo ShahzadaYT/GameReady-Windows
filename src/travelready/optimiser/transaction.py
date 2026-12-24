@@ -568,7 +568,7 @@ def apply_plan(entry: GameEntry, plan: ChangePlan, file_path: str,
     :func:`~travelready.optimiser.safety.assert_writable` re-checks the target
     immediately before the write — including that the profile's evidence
     covers the device (``target_device``, else the device the plan was built
-    for, else the device GameReady is running on).
+    for, else the device TravelReady is running on).
     """
     record = TransactionRecord(game_name=entry.name, file_path=file_path)
 

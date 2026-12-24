@@ -1,7 +1,7 @@
 """Milestone M1: device identity and evidence-aware recommendations.
 
 Covers the device probe and classifier, how a profile's evidence is matched to
-the device in hand, the battery-mode wattage fix, and the rule that GameReady
+the device in hand, the battery-mode wattage fix, and the rule that TravelReady
 makes no request to ROG Ally Life until the user records permission.
 
 The CIM payloads for ROG Ally models below are SYNTHETIC: shaped like the

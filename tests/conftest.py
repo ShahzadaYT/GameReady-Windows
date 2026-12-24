@@ -14,7 +14,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 # The device and the data folder are explicit
 # --------------------------------------------------------------------------
 #
-# GameReady judges every recommendation against the device it runs on, which
+# TravelReady judges every recommendation against the device it runs on, which
 # it detects. The suite must not depend on whichever machine runs it, so it
 # names the device once, here: an ROG Ally X, the device the existing tests
 # were written for. Tests about detection itself clear this with monkeypatch.
